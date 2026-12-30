@@ -1,254 +1,316 @@
 {
+  "id": "3",
   "name": "AutoSharePics - 03 Deliver",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
         "path": "geofence-trigger",
-        "options": {
-          "responseMode": "onReceived",
-          "responseData": "allEntries"
-        }
+        "responseMode": "responseNode",
+        "options": {}
       },
-      "id": "geofence-webhook",
+      "id": "5795640b-6219-f90c-8c47-4ff0cb8d9c8e",
       "name": "Geofence Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        220,
-        200
+        0,
+        0
       ],
-      "webhookId": "geofence-trigger",
-      "notes": "iOS Shortcuts POSTs here when you arrive home."
+      "webhookId": "5795640b-6219-f90c-8c47-4ff0cb8d9c8e"
     },
     {
       "parameters": {
         "httpMethod": "POST",
         "path": "manual-send",
+        "responseMode": "responseNode",
         "options": {}
       },
-      "id": "manual-webhook",
+      "id": "a8289d1b-1d7c-0c82-1692-f7442286b419",
       "name": "Manual Send Trigger",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        220,
-        400
+        0,
+        200
       ],
-      "webhookId": "manual-send",
-      "notes": "Manual trigger via POST request or WhatsApp command."
+      "webhookId": "a8289d1b-1d7c-0c82-1692-f7442286b419"
     },
     {
       "parameters": {
-        "jsCode": "const item = $input.first() || { json: {} };\nconst headers = item.json.headers || {};\nconst body = item.json.body || item.json || {};\n\n// Determine trigger type: explicit body.trigger, or default to manual\nconst triggerType = body.trigger || 'manual';\n\nif (triggerType === 'geofence') {\n  const expectedSecret = $env.GEOFENCE_WEBHOOK_SECRET || '';\n  const providedSecret = headers['x-webhook-secret'] || body.secret || '';\n  if (expectedSecret && providedSecret !== expectedSecret) {\n    throw new Error('Invalid webhook secret. Rejecting request.');\n  }\n}\n\nreturn [{ json: { triggerType, timestamp: new Date().toISOString() } }];",
-        "mode": "runOnceForAllItems"
+        "jsCode": "// Both webhooks can send WhatsApps, so both need the secret.\nconst { headers = {}, body = {} } = $input.first().json;\nconst secret = $env.GEOFENCE_WEBHOOK_SECRET;\nconst authorized = Boolean(secret) && (headers['x-webhook-secret'] || body.secret) === secret;\nreturn [{ json: { authorized, manual: $('Manual Send Trigger').isExecuted } }];"
       },
-      "id": "validate-trigger",
+      "id": "93cea40b-a75f-d26d-b0e3-34981e2f81e4",
       "name": "Validate & Prepare",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        460,
-        300
-      ],
-      "notes": "Validates webhook secret, determines trigger type."
+        220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.authorized ? { status: 'started' } : { error: 'Missing or wrong x-webhook-secret header' }) }}",
+        "options": {
+          "responseCode": "={{ $json.authorized ? 202 : 401 }}"
+        }
+      },
+      "id": "3c17004e-3a5f-5a89-e520-a481f6ad85fd",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8b8c0654-2670-9ff4-f376-338321c311be",
+      "name": "Authorized?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.manual }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0a2d4b37-5f88-d579-c7a6-a2f1c4ca6cb3",
+      "name": "Is Manual Trigger?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        100
+      ]
     },
     {
       "parameters": {
         "amount": 5,
         "unit": "minutes"
       },
-      "id": "debounce-wait",
+      "id": "7aa7b6e6-c7c7-e975-8b30-708b2a835613",
       "name": "Wait 5 min (Sync Buffer)",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        680,
-        300
+        1100,
+        220
       ],
-      "notes": "Gives Google Drive time to sync."
+      "webhookId": "c20ec3ca-6c3e-19f0-9663-4ee452677daa"
     },
     {
       "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT m.id AS media_id, m.original_filename, m.local_path, m.is_video, m.friends_identified, m.faces_recognized, m.session_id, s.session_name, array_length(m.friends_identified, 1) AS friend_count FROM media_files m LEFT JOIN hangout_sessions s ON m.session_id = s.id WHERE m.status = 'processed' AND NOT EXISTS (SELECT 1 FROM delivery_logs dl WHERE dl.media_file_id = m.id AND dl.status IN ('sent', 'delivered', 'read')) ORDER BY m.taken_at ASC;",
-        "options": {}
+        "jsCode": "// Fail loudly here instead of burning through every photo on a dead session.\nconst { instance } = await this.helpers.httpRequest({\n  url: `http://autoshare-evolution:8080/instance/connectionState/${$env.EVOLUTION_INSTANCE_NAME || 'autoshare'}`,\n  headers: { apikey: $env.EVOLUTION_API_KEY },\n  json: true,\n});\nif (instance?.state !== 'open') {\n  throw new Error(`WhatsApp is not connected (state: ${instance?.state}). Run: node scripts/pair-whatsapp.js`);\n}\nreturn [{ json: {} }];"
       },
-      "id": "load-undelivered",
-      "name": "Load Undelivered Media",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [
-        900,
-        300
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
-        }
-      },
-      "notes": "Fetches processed, undelivered media."
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {},
-          "combinator": "and",
-          "conditions": [
-            {
-              "leftValue": "={{ $json.friend_count }}",
-              "rightValue": 0,
-              "operator": {
-                "type": "number",
-                "operation": "gt"
-              }
-            }
-          ]
-        }
-      },
-      "id": "has-friends-check",
-      "name": "Has Recognized Friends?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        1120,
-        300
-      ]
-    },
-    {
-      "parameters": {
-        "jsCode": "const items = $input.all();\nconst results = [];\nfor (const item of items) {\n  const friends = item.json.friends_identified || [];\n  const friendCount = friends.length;\n  const isVideo = item.json.is_video;\n  if (friendCount >= 2) {\n    results.push({ json: { ...item.json, _routing: { type: 'group', recipientJid: $env.WHATSAPP_GROUP_JID, recipientName: 'Squad Group', sendAs: isVideo ? 'media' : 'document', friends: friends, caption: isVideo ? '' : ('PIC ' + friends.join(' & ')) } } });\n  } else if (friendCount === 1) {\n    results.push({ json: { ...item.json, _routing: { type: 'dm', friendName: friends[0], sendAs: isVideo ? 'media' : 'document', friends: friends, caption: '' } } });\n  }\n}\nreturn results;",
-        "mode": "runOnceForAllItems"
-      },
-      "id": "routing-logic",
-      "name": "Route: Group vs DM",
+      "id": "2e13165b-7ae5-6ad6-fcac-c35f7f006dc2",
+      "name": "Check WhatsApp Connection",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1340,
-        200
-      ]
-    },
-    {
-      "parameters": {
-        "jsCode": "const items = $input.all();\nconst results = [];\nfor (const item of items) {\n  const routing = item.json._routing;\n  if (routing.type === 'group') {\n    results.push({ json: item.json });\n  } else {\n    results.push({ json: { ...item.json, _contactLookupNeeded: true, _friendToLookup: routing.friendName ? routing.friendName.replace(/'/g, \"''\") : null } });\n  }\n}\nreturn results;",
-        "mode": "runOnceForAllItems"
-      },
-      "id": "contact-prep",
-      "name": "Prepare Contact Lookup",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1560,
-        200
-      ]
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {},
-          "combinator": "and",
-          "conditions": [
-            {
-              "leftValue": "={{ $json._contactLookupNeeded }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            }
-          ]
-        }
-      },
-      "id": "is-dm-check",
-      "name": "Is DM?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        1680,
-        200
+        1320,
+        100
       ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT subject_name, whatsapp_jid, display_name, send_preference FROM friends_contacts WHERE subject_name = '{{ $json._friendToLookup || $json._routing.friendName }}' AND is_active = true AND consent_given = true LIMIT 1;",
-        "options": {}
+        "query": "-- Nobody recognised, or the only friend in it can't be sent to.\nUPDATE media_files m SET status = 'skipped', updated_at = NOW()\nWHERE m.status = 'processed'\n  AND (cardinality(m.friends_identified) = 0\n       OR (cardinality(m.friends_identified) = 1 AND EXISTS (\n             SELECT 1 FROM friends_contacts f\n             WHERE f.subject_name = m.friends_identified[1]\n               AND (f.send_preference = 'none' OR (f.send_preference = 'group_only' AND $1::text = '')))));",
+        "options": {
+          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || ''] }}"
+        }
       },
-      "id": "lookup-contact",
-      "name": "Lookup Friend Contact",
+      "id": "5da94b83-de4d-9369-ae40-b41d8f871dd5",
+      "name": "Mark Skipped",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1900,
-        300
+        1540,
+        100
       ],
       "credentials": {
         "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT m.id AS media_id, m.session_id, m.original_filename, m.local_path, m.mime_type, m.is_video, e.names, r.*\nFROM media_files m\n-- Only friends who are active and consented count. A photo of nobody else is never sent.\nCROSS JOIN LATERAL (\n  SELECT count(*) AS n, string_agg(f.subject_name, ' & ' ORDER BY f.subject_name) AS names,\n    bool_and(f.send_preference = 'dm_only') AS private\n  FROM friends_contacts f\n  WHERE f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference <> 'none'\n) e\n-- Everything goes to the group. A DM each if there is no group, or if everyone in the photo asked for DMs only.\nCROSS JOIN LATERAL (\n  SELECT 'group' AS recipient_type, $1::text AS recipient_jid, 'Squad Group' AS recipient_name, 1::bigint AS recipient_count\n  WHERE e.n >= 1 AND NOT e.private AND $1::text <> ''\n  UNION ALL\n  SELECT 'dm', f.whatsapp_jid, f.display_name, count(*) OVER ()\n  FROM friends_contacts f\n  WHERE (e.private OR $1::text = '')\n    AND f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference IN ('both', 'dm_only')\n) r\nWHERE m.status = 'processed'\n  AND NOT EXISTS (SELECT 1 FROM delivery_logs d\n                  WHERE d.media_file_id = m.id AND d.recipient_jid = r.recipient_jid AND d.status IN ('sent', 'delivered', 'read'))\nORDER BY m.taken_at, m.id;",
+        "options": {
+          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || ''] }}"
+        }
+      },
+      "id": "201d64f0-be4b-a1c7-da8c-5fae373a715f",
+      "name": "Load Deliveries",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
         }
       }
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// Merge Contact Info & Build Send Payload\n// ============================================================\n// Inputs arrive on a single slot from two branches:\n//   * GROUP items  -> still carry `_routing` (straight from \"Is DM?\" false)\n//   * DM rows      -> raw Postgres rows (subject_name, whatsapp_jid,\n//                     display_name, send_preference). NO `_routing`.\n//\n// The Postgres node drops n8n pairedItem metadata, so itemMatching() is\n// unreliable (it can silently return the wrong row). We re-pair each DB row\n// to the next UNUSED original DM media item by the friend's raw name, so the\n// same friend appearing in several separate photos is paired correctly.\n// ============================================================\n\nconst items = $input.all();\n\n// Original DM media items, in order, still un-consumed.\nconst dmOriginals = $('Prepare Contact Lookup')\n  .all()\n  .filter(o => o.json && o.json._contactLookupNeeded === true);\nconst usedOriginal = new Set();\n\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json;\n  let original;\n  let contact = null;\n\n  if (data._routing) {\n    // GROUP item: already complete.\n    original = data;\n  } else {\n    // DM contact row from Postgres -> re-pair to its media item by raw name.\n    contact = data;\n    const dbSubject = contact.subject_name;\n    const matchIdx = dmOriginals.findIndex(\n      (o, i) => !usedOriginal.has(i)\n        && o.json._routing\n        && o.json._routing.friendName === dbSubject\n    );\n    if (matchIdx === -1) {\n      throw new Error('Could not match DB contact back to a media file. Subject: ' + dbSubject);\n    }\n    usedOriginal.add(matchIdx);\n    original = dmOriginals[matchIdx].json;\n  }\n\n  const routing = original._routing;\n  let recipientJid, recipientName;\n\n  if (routing.type === 'group') {\n    recipientJid = routing.recipientJid;\n    recipientName = routing.recipientName;\n  } else {\n    recipientJid = contact.whatsapp_jid;\n    recipientName = contact.display_name || routing.friendName;\n\n    if (!recipientJid) {\n      throw new Error('No WhatsApp JID found for friend: ' + routing.friendName + '. Add them to friends_contacts.');\n    }\n\n    if (contact.send_preference === 'group_only') {\n      results.push({\n        json: {\n          mediaId: original.media_id !== undefined ? original.media_id : null,\n          _skip: true,\n          _skipReason: 'Friend prefers group_only'\n        }\n      });\n      continue;\n    }\n  }\n\n  results.push({\n    json: {\n      mediaId: original.media_id !== undefined ? original.media_id : null,\n      sessionId: original.session_id !== undefined ? original.session_id : null,\n      localPath: original.local_path || '',\n      originalFilename: original.original_filename || '',\n      isVideo: original.is_video !== undefined ? original.is_video : false,\n      recipientJid: recipientJid || null,\n      recipientName: recipientName || null,\n      recipientType: routing.type || null,\n      sendAs: routing.sendAs || null,\n      caption: routing.caption || '',\n      friends: routing.friends || []\n    }\n  });\n}\n\nreturn results;\n",
-        "mode": "runOnceForAllItems"
+        "batchSize": 1,
+        "options": {}
       },
-      "id": "build-payload",
-      "name": "Build Send Payload",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "id": "3382e00c-540a-3880-b6c2-ef7d83b387e0",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
       "position": [
-        2120,
-        200
+        1980,
+        100
       ]
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// Human-like Delay + Batch Cooldown (Ban Prevention)\n// ============================================================\n// Runs once PER message so the static batch counter advances per send and\n// each send gets its own randomized delay; every BATCH_SIZE sends triggers a\n// longer cooldown.\n//\n// NOTE: n8n finishes this node for all items before \"Send via WhatsApp\" runs,\n// so this paces overall throughput / triggers cooldowns but does NOT interleave\n// the individual HTTP sends. For strict inter-send spacing, wrap this node and\n// \"Send via WhatsApp\" in a \"Loop Over Items\" (batch size 1) and feed the loop's\n// output back into this node.\n// ============================================================\n\nconst minDelay = parseInt($env.WA_MIN_DELAY_MS) || 4000;\nconst maxDelay = parseInt($env.WA_MAX_DELAY_MS) || 12000;\nconst batchSize = parseInt($env.WA_BATCH_SIZE) || 8;\nconst batchCooldown = parseInt($env.WA_BATCH_COOLDOWN_MS) || 180000;\n\nconst staticData = $getWorkflowStaticData('global');\nstaticData._batchCount = (staticData._batchCount || 0) + 1;\n\nif (staticData._batchCount > 1 && (staticData._batchCount - 1) % batchSize === 0) {\n  await new Promise(resolve => setTimeout(resolve, batchCooldown));\n} else {\n  const delay = Math.floor(Math.random() * (maxDelay - minDelay)) + minDelay;\n  await new Promise(resolve => setTimeout(resolve, delay));\n}\n\nreturn $input.item;\n",
-        "mode": "runOnceForEachItem"
+        "amount": "={{ ($runIndex > 0 && $runIndex % (parseInt($env.WA_BATCH_SIZE) || 8) === 0\n  ? (parseInt($env.WA_BATCH_COOLDOWN_MS) || 180000)\n  : (parseInt($env.WA_MIN_DELAY_MS) || 4000) + Math.random() * ((parseInt($env.WA_MAX_DELAY_MS) || 12000) - (parseInt($env.WA_MIN_DELAY_MS) || 4000))) / 1000 }}",
+        "unit": "seconds"
       },
-      "id": "rate-limit-delay",
+      "id": "d3f4266c-d21d-3bca-8307-d2fa6e60a678",
       "name": "Rate Limit Delay",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
       "position": [
-        2340,
+        2200,
+        200
+      ],
+      "webhookId": "ea1ae5d7-481c-d04a-1d5d-7b01dbc89897"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Claimed before sending, so two runs at once can't double-send. A row left\n-- 'pending' means \"maybe sent\" (crash or timeout) and is never retried on its own.\nINSERT INTO delivery_logs (media_file_id, session_id, recipient_type, recipient_jid, recipient_name, sent_as, status, idempotency_key)\nVALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 'pending', $1 || ':' || $4)\nON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL\nDO UPDATE SET status = 'retrying', retry_count = delivery_logs.retry_count + 1, error_message = NULL\n  WHERE delivery_logs.status IN ('failed', 'cancelled') AND delivery_logs.retry_count < 5\nRETURNING id AS delivery_id;",
+        "options": {
+          "queryReplacement": "={{ (d => [d.media_id, d.session_id, d.recipient_type, d.recipient_jid, d.recipient_name, d.is_video ? 'media' : 'document'])($('Loop Over Items').first().json) }}"
+        }
+      },
+      "id": "b8438553-4999-236d-e6e9-9a9e28b07e8b",
+      "name": "Claim Delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2420,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.delivery_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0cd74809-41d8-6b67-c117-60336d9a279f",
+      "name": "Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
         200
       ]
     },
     {
       "parameters": {
         "operation": "read",
-        "fileSelector": "={{ $json.localPath }}",
+        "fileSelector": "={{ $('Loop Over Items').first().json.local_path }}",
         "options": {}
       },
-      "id": "read-media-file",
+      "id": "c40caccd-0a78-544d-e0a4-8fb48ae26776",
       "name": "Read Media File",
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        2560,
-        200
+        2860,
+        100
       ],
-      "notes": "Reads media file from cache volume as binary before sending."
-    },
-    {
-      "parameters": {
-        "jsCode": "// Encode media to base64 and re-attach delivery metadata.\n// 'Read Media File' outputs binary only and drops the item JSON, and\n// $binary.data.data is NOT exposed as base64 in expressions on this n8n\n// build. We pull the buffer via the helper and merge back the metadata from\n// 'Rate Limit Delay' (1:1 item order is preserved through the file read).\nconst items = $input.all();\nconst meta = $('Rate Limit Delay').all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const buffer = await this.helpers.getBinaryDataBuffer(i, 'data');\n  out.push({\n    json: { ...meta[i].json, mediaBase64: buffer.toString('base64') },\n    pairedItem: { item: i }\n  });\n}\nreturn out;",
-        "mode": "runOnceForAllItems"
-      },
-      "id": "encode-media",
-      "name": "Encode Media",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2670,
-        360
-      ],
-      "notes": "Reads binary reliably and re-attaches recipient/caption metadata the file-read node drops."
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
@@ -260,83 +322,111 @@
             {
               "name": "apikey",
               "value": "={{ $env.EVOLUTION_API_KEY }}"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
             }
           ]
         },
         "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ {\n  \"number\": $json.recipientJid,\n  \"mediatype\": $json.sendAs === 'document' ? 'document' : ($json.isVideo ? 'video' : 'image'),\n  \"mimetype\": $json.isVideo ? 'video/mp4' : 'image/jpeg',\n  \"fileName\": $json.originalFilename,\n  \"caption\": $json.caption || '',\n  \"media\": $json.mediaBase64,\n  \"delay\": 1200\n} }}",
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "number",
+              "value": "={{ $('Loop Over Items').first().json.recipient_jid }}"
+            },
+            {
+              "name": "mediatype",
+              "value": "={{ $('Loop Over Items').first().json.is_video ? 'video' : 'document' }}"
+            },
+            {
+              "name": "mimetype",
+              "value": "={{ $('Loop Over Items').first().json.is_video ? 'video/mp4' : $('Loop Over Items').first().json.mime_type }}"
+            },
+            {
+              "name": "fileName",
+              "value": "={{ $('Loop Over Items').first().json.original_filename }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ (d => d.recipient_type === 'group' && !d.is_video ? 'PIC ' + d.names : '')($('Loop Over Items').first().json) }}"
+            }
+          ]
+        },
         "options": {
-          "timeout": 60000
+          "timeout": 300000
         }
       },
-      "id": "send-whatsapp",
+      "id": "f46ac622-b219-d28c-d583-3cf4c4c52041",
       "name": "Send via WhatsApp",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2780,
-        200
-      ]
+        3080,
+        100
+      ],
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO delivery_logs (media_file_id, session_id, recipient_type, recipient_jid, recipient_name, sent_as, status, whatsapp_msg_id, sent_at, idempotency_key) SELECT '{{ $('Encode Media').item.json.mediaId }}'::uuid, {{ $('Encode Media').item.json.sessionId ? \"'\" + $('Encode Media').item.json.sessionId + \"'::uuid\" : 'NULL' }}, '{{ $('Encode Media').item.json.recipientType }}', '{{ $('Encode Media').item.json.recipientJid }}', '{{ $('Encode Media').item.json.recipientName }}', '{{ $('Encode Media').item.json.sendAs }}', 'sent', '{{ $json.key?.id || $json.messageId || '' }}', NOW(), '{{ $('Encode Media').item.json.mediaId }}:{{ $('Encode Media').item.json.recipientJid }}' WHERE NOT EXISTS (SELECT 1 FROM delivery_logs WHERE media_file_id = '{{ $('Encode Media').item.json.mediaId }}'::uuid AND recipient_jid = '{{ $('Encode Media').item.json.recipientJid }}' AND status IN ('sent', 'delivered', 'read'));",
-        "options": {}
+        "query": "WITH sent AS (\n  UPDATE delivery_logs SET status = 'sent', whatsapp_msg_id = $2, sent_at = NOW() WHERE id = $1::uuid RETURNING *\n), done AS (\n  -- Delivered once every recipient has it.\n  UPDATE media_files m SET status = 'delivered', delivered_at = NOW(), updated_at = NOW()\n  FROM sent\n  WHERE m.id = sent.media_file_id\n    AND $3::int <= 1 + (SELECT count(*) FROM delivery_logs d\n                        WHERE d.media_file_id = m.id AND d.id <> sent.id AND d.status IN ('sent', 'delivered', 'read'))\n)\nSELECT status, recipient_type, recipient_name FROM sent;",
+        "options": {
+          "queryReplacement": "={{ [$('Claim Delivery').first().json.delivery_id, $json.key?.id || null, $('Loop Over Items').first().json.recipient_count] }}"
+        }
       },
-      "id": "log-delivery",
+      "id": "6c7b08cc-f2c7-796a-9106-e2879125bb11",
       "name": "Log Delivery",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        3000,
-        200
+        3300,
+        0
       ],
       "credentials": {
         "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
         }
       }
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE media_files SET status = 'delivered', delivered_at = NOW(), updated_at = NOW() WHERE id = '{{ $('Encode Media').item.json.mediaId }}'::uuid;",
-        "options": {}
+        "query": "-- After a timeout or dropped connection the message may have gone out, and a\n-- Prisma error means Evolution sent it but couldn't save it. Both stay 'pending'.\n-- Anything else wasn't sent and can be retried.\nUPDATE delivery_logs\nSET status = CASE WHEN $2 ~* 'timeout|timed out|abort|ECONNRESET|socket hang up|prisma' THEN 'pending' ELSE 'failed' END,\n    error_message = left($2, 1000)\nWHERE id = $1::uuid\nRETURNING status, recipient_type, recipient_name;",
+        "options": {
+          "queryReplacement": "={{ [$('Claim Delivery').first().json.delivery_id, [$json.error?.code, $json.error?.message || $json.error].filter(Boolean).join(' ') || 'Unknown error'] }}"
+        }
       },
-      "id": "mark-delivered",
-      "name": "Mark as Delivered",
+      "id": "6c14433b-8e7b-4b88-a95c-aec3ce8e7997",
+      "name": "Log Failure",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        3220,
-        200
+        3300,
+        240
       ],
       "credentials": {
         "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
         }
       }
     },
     {
       "parameters": {
-        "jsCode": "const items = $('Build Send Payload').all();\nconst sentItems = items.filter(i => !i.json._skip);\nconst summary = { totalSent: sentItems.length, groupMessages: sentItems.filter(i => i.json.recipientType === 'group').length, dmMessages: sentItems.filter(i => i.json.recipientType === 'dm').length, friends: [...new Set(sentItems.flatMap(i => i.json.friends || []))], timestamp: new Date().toISOString() };\nconst summaryText = 'AutoSharePics Summary\\n\\nSent: ' + summary.totalSent + '\\nGroup: ' + summary.groupMessages + '\\nDMs: ' + summary.dmMessages + '\\nFriends: ' + summary.friends.join(', ');\nreturn [{ json: { summaryText, ...summary } }];",
-        "mode": "runOnceForAllItems"
+        "jsCode": "const results = $input.all().map(i => i.json).filter(r => r.recipient_type);\nif (!results.length) return [];\nconst sent = results.filter(r => r.status === 'sent');\nconst summaryText = [\n  'AutoSharePics Summary', '',\n  'Sent: ' + sent.length,\n  'Group: ' + sent.filter(r => r.recipient_type === 'group').length,\n  'DMs: ' + sent.filter(r => r.recipient_type === 'dm').length,\n  'Not sent: ' + (results.length - sent.length),\n  'To: ' + [...new Set(sent.map(r => r.recipient_name))].join(', '),\n].join('\\n');\nreturn [{ json: { summaryText } }];"
       },
-      "id": "build-summary",
+      "id": "cc511891-843a-9104-d6c6-2c28b82e661a",
       "name": "Build Summary",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        3440,
-        200
+        2200,
+        -60
       ]
     },
     {
@@ -349,119 +439,23 @@
             {
               "name": "apikey",
               "value": "={{ $env.EVOLUTION_API_KEY }}"
-            },
-            {
-              "name": "Content-Type",
-              "value": "application/json"
             }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ {\n  \"number\": $env.MY_WHATSAPP_NUMBER + '@s.whatsapp.net',\n  \"text\": $json.summaryText,\n  \"delay\": 1000\n} }}",
-        "options": {}
+        "jsonBody": "={{ { number: $env.MY_WHATSAPP_NUMBER, text: $json.summaryText } }}",
+        "options": {
+          "timeout": 60000
+        }
       },
-      "id": "send-summary",
+      "id": "7ff08d9f-54bc-8e69-081c-e8722c7528fe",
       "name": "Send Summary to Me",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3660,
-        200
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE media_files SET status = 'skipped', updated_at = NOW() WHERE id = '{{ $json.media_id }}'::uuid AND status = 'processed';",
-        "options": {}
-      },
-      "id": "skip-no-friends",
-      "name": "Mark Skipped (No Friends)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [
-        1340,
-        440
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {},
-          "combinator": "and",
-          "conditions": [
-            {
-              "leftValue": "={{ $json._skip }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            }
-          ]
-        }
-      },
-      "id": "skip-message-check",
-      "name": "Skip Message?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        2230,
-        200
-      ]
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE media_files SET status = 'skipped', updated_at = NOW() WHERE id = '{{ $json.mediaId }}'::uuid AND status = 'processed';",
-        "options": {}
-      },
-      "id": "mark-skipped-preference",
-      "name": "Mark Skipped (Preference)",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [
-        2340,
-        360
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "iWcToZmpCj2t7uEW",
-          "name": "Postgres account"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "conditions": {
-          "options": {},
-          "combinator": "and",
-          "conditions": [
-            {
-              "leftValue": "={{ $json.triggerType }}",
-              "rightValue": "manual",
-              "operator": {
-                "type": "string",
-                "operation": "equals"
-              }
-            }
-          ]
-        }
-      },
-      "id": "is-manual-trigger",
-      "name": "Is Manual Trigger?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        680,
-        150
+        2420,
+        -60
       ]
     }
   ],
@@ -492,6 +486,28 @@
       "main": [
         [
           {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond": {
+      "main": [
+        [
+          {
+            "node": "Authorized?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized?": {
+      "main": [
+        [
+          {
             "node": "Is Manual Trigger?",
             "type": "main",
             "index": 0
@@ -503,7 +519,7 @@
       "main": [
         [
           {
-            "node": "Load Undelivered Media",
+            "node": "Check WhatsApp Connection",
             "type": "main",
             "index": 0
           }
@@ -521,109 +537,51 @@
       "main": [
         [
           {
-            "node": "Load Undelivered Media",
+            "node": "Check WhatsApp Connection",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Load Undelivered Media": {
+    "Check WhatsApp Connection": {
       "main": [
         [
           {
-            "node": "Has Recognized Friends?",
+            "node": "Mark Skipped",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Has Recognized Friends?": {
+    "Mark Skipped": {
       "main": [
         [
           {
-            "node": "Route: Group vs DM",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Mark Skipped (No Friends)",
+            "node": "Load Deliveries",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Route: Group vs DM": {
+    "Load Deliveries": {
       "main": [
         [
           {
-            "node": "Prepare Contact Lookup",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Prepare Contact Lookup": {
+    "Loop Over Items": {
       "main": [
         [
           {
-            "node": "Is DM?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Is DM?": {
-      "main": [
-        [
-          {
-            "node": "Lookup Friend Contact",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Build Send Payload",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Lookup Friend Contact": {
-      "main": [
-        [
-          {
-            "node": "Build Send Payload",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Build Send Payload": {
-      "main": [
-        [
-          {
-            "node": "Skip Message?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Skip Message?": {
-      "main": [
-        [
-          {
-            "node": "Mark Skipped (Preference)",
+            "node": "Build Summary",
             "type": "main",
             "index": 0
           }
@@ -641,7 +599,36 @@
       "main": [
         [
           {
+            "node": "Claim Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Delivery": {
+      "main": [
+        [
+          {
+            "node": "Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claimed?": {
+      "main": [
+        [
+          {
             "node": "Read Media File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
@@ -652,18 +639,14 @@
       "main": [
         [
           {
-            "node": "Encode Media",
+            "node": "Send via WhatsApp",
             "type": "main",
             "index": 0
           }
-        ]
-      ]
-    },
-    "Encode Media": {
-      "main": [
+        ],
         [
           {
-            "node": "Send via WhatsApp",
+            "node": "Log Failure",
             "type": "main",
             "index": 0
           }
@@ -678,6 +661,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Log Failure",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -685,18 +675,18 @@
       "main": [
         [
           {
-            "node": "Mark as Delivered",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Mark as Delivered": {
+    "Log Failure": {
       "main": [
         [
           {
-            "node": "Build Summary",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
@@ -715,17 +705,11 @@
       ]
     }
   },
+  "active": false,
   "settings": {
     "executionOrder": "v1",
     "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner"
-  },
-  "tags": [
-    {
-      "name": "AutoSharePics"
-    }
-  ],
-  "triggerCount": 2,
-  "id": "3",
-  "active": true
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1
+  }
 }

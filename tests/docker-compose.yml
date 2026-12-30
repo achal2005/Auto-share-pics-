@@ -1,0 +1,52 @@
+# Throwaway stack for tests/e2e.js. Shares only CompreFace with the real one:
+# it is not on autoshare_net, so it cannot reach your database or WhatsApp.
+name: autoshare-test
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: tester, POSTGRES_PASSWORD: tester, POSTGRES_DB: autoshare_test }
+    volumes: ["../db/init:/docker-entrypoint-initdb.d:ro"]
+    tmpfs: [/var/lib/postgresql/data]
+  mock:
+    image: autoshare/n8n:1.123.113
+    user: root
+    entrypoint: [node, /tests/mock.js]
+    volumes: ["./mock.js:/tests/mock.js:ro", "./.run/files.json:/tests/files.json:ro", "./.run/certs:/certs:ro", "../test_photos:/samples:ro"]
+    networks: { default: { aliases: [autoshare-evolution, www.googleapis.com] } }
+  n8n:
+    image: autoshare/n8n:1.123.113
+    depends_on: [postgres, mock]
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: autoshare_test
+      DB_POSTGRESDB_USER: tester
+      DB_POSTGRESDB_PASSWORD: tester
+      N8N_ENCRYPTION_KEY: test-only-key-test-only-key-1234
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+      N8N_RUNNERS_ENABLED: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      NODE_FUNCTION_ALLOW_EXTERNAL: exifreader
+      NODE_EXTRA_CA_CERTS: /certs/cert.pem
+      GENERIC_TIMEZONE: Asia/Kolkata
+      TZ: Asia/Kolkata
+      WORKFLOW_PROCESS_ID: "2"
+      GDRIVE_FOLDER_ID: test-folder
+      CF_RECOGNITION_API_KEY: ${CF_RECOGNITION_API_KEY}
+      FACE_CONFIDENCE_THRESHOLD: "0.98"
+      FACE_DETECT_LIMIT: "5"
+      GEOFENCE_WEBHOOK_SECRET: test-secret
+      WHATSAPP_GROUP_JID: ${TEST_GROUP_JID-120000000000000000@g.us}
+      EVOLUTION_INSTANCE_NAME: autoshare
+      EVOLUTION_API_KEY: test
+      MY_WHATSAPP_NUMBER: "910000000099"
+      WA_MIN_DELAY_MS: "300"
+      WA_MAX_DELAY_MS: "600"
+      WA_BATCH_SIZE: "3"
+      WA_BATCH_COOLDOWN_MS: "3000"
+    volumes: ["./.run:/tests/run:ro", "./.run/certs:/certs:ro"]
+    tmpfs: ["/home/node/media_cache:uid=1000,gid=1000"]
+    ports: ["127.0.0.1:15678:5678"]
+    networks: [default, compreface]
+networks:
+  compreface: { external: true, name: autosharepics_compreface_net }

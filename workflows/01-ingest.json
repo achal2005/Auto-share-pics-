@@ -1,4 +1,5 @@
 {
+  "id": "1",
   "name": "AutoSharePics - 01 Ingest",
   "nodes": [
     {
@@ -12,22 +13,22 @@
           ]
         }
       },
-      "id": "schedule-trigger",
+      "id": "1a6c71dd-5b11-8300-79a4-a2eeaef538e9",
       "name": "Every 5 Minutes",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -200,
-        300
-      ],
-      "notes": "Polls every 5 minutes. Bypasses Google Drive webhooks to work perfectly on localhost without public HTTPS ports."
+        0,
+        0
+      ]
     },
     {
       "parameters": {
         "resource": "fileFolder",
         "operation": "search",
         "searchMethod": "query",
-        "queryString": "=mimeType != 'application/vnd.google-apps.folder'",
+        "queryString": "(mimeType contains 'image/' or mimeType contains 'video/')",
+        "returnAll": true,
         "filter": {
           "folderId": {
             "__rl": true,
@@ -37,77 +38,83 @@
           "whatToSearch": "files",
           "includeTrashed": false
         },
-        "returnAll": true,
         "options": {
-          "fields": ["id", "name", "mimeType"]
+          "fields": [
+            "*"
+          ]
         }
       },
-      "id": "list-files",
+      "id": "e49cb579-c5bf-37a9-2820-fce423589afa",
       "name": "List Files in Inbox",
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        20,
-        300
+        220,
+        0
       ],
       "credentials": {
         "googleDriveOAuth2Api": {
           "id": "YOUR_GDRIVE_CRED_ID",
           "name": "Google Drive"
         }
-      },
-      "notes": "Lists all non-folder files inside the Inbox folder."
+      }
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "=SELECT \n  '{{ $json.id }}' AS \"id\", \n  '{{ $json.name ? $json.name.replace(/'/g, \"''\") : 'unknown' }}' AS \"name\", \n  '{{ $json.mimeType }}' AS \"mimeType\", \n  EXISTS(SELECT 1 FROM media_files WHERE gdrive_file_id = '{{ $json.id }}') AS \"alreadyExists\";",
-        "options": {}
+        "query": "SELECT $1::text AS id, $2::text AS name, $3::text AS \"mimeType\", $4::bigint AS size, $5::timestamptz AS \"modifiedTime\",\n  EXISTS (SELECT 1 FROM media_files WHERE gdrive_file_id = $1::text) AS \"alreadyExists\";",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.name, $json.mimeType, $json.size || null, $json.modifiedTime || null] }}"
+        }
       },
-      "id": "check-db-exists",
+      "id": "9f661a7d-bf8d-b874-84d7-1bb774f9e366",
       "name": "Check DB if Exists",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        240,
-        300
+        440,
+        0
       ],
       "credentials": {
         "postgres": {
           "id": "YOUR_POSTGRES_CRED_ID",
           "name": "AutoSharePics DB"
         }
-      },
-      "notes": "Queries the DB to check if the file ID already exists, preserving the file metadata."
+      }
     },
     {
       "parameters": {
         "conditions": {
           "options": {
-            "caseSensitive": false
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
           },
           "combinator": "and",
           "conditions": [
             {
+              "id": "c1",
               "leftValue": "={{ $json.alreadyExists }}",
-              "rightValue": false,
+              "rightValue": "",
               "operator": {
                 "type": "boolean",
-                "operation": "equals"
+                "operation": "false",
+                "singleValue": true
               }
             }
           ]
-        }
+        },
+        "options": {}
       },
-      "id": "is-new-file-check",
+      "id": "df1d11a1-31ae-7f43-814b-e3646a5fa46d",
       "name": "Is New File?",
       "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
+      "typeVersion": 2.2,
       "position": [
-        460,
-        300
-      ],
-      "notes": "Proceeds only if the file was not already processed (alreadyExists is false)."
+        660,
+        0
+      ]
     },
     {
       "parameters": {
@@ -122,13 +129,13 @@
           "fileName": "={{ $json.name }}"
         }
       },
-      "id": "download-file",
+      "id": "93ff5e99-d6e9-7ec1-d81f-af9ec92453fd",
       "name": "Download File from Drive",
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        680,
-        300
+        880,
+        0
       ],
       "credentials": {
         "googleDriveOAuth2Api": {
@@ -136,108 +143,52 @@
           "name": "Google Drive"
         }
       },
-      "notes": "Downloads the full file binary. This is the original quality file that will be sent later."
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": false
-          },
-          "combinator": "and",
-          "conditions": [
-            {
-              "leftValue": "={{ ['mp4', 'mov', 'avi', 'mkv', '3gp', 'webm'].includes(($json.name || '').split('.').pop().toLowerCase()) || ($json.mimeType || '').startsWith('video/') }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            }
-          ]
-        }
+        "jsCode": "// EXIF gives the real capture time; Drive's modifiedTime is only the fallback.\nconst ExifReader = require('exifreader');\nconst results = [];\n\nfor (const [i, item] of $input.all().entries()) {\n  const { id, name, mimeType, size, modifiedTime } = item.json;\n  const ext = (/\\.([a-z0-9]{1,5})$/i.exec(name)?.[1] || 'bin').toLowerCase();\n  const media = {\n    id, name, mimeType,\n    size: size || 0,\n    isVideo: mimeType.startsWith('video/'),\n    // Named by Drive ID: the original name can hold quotes, slashes or shell characters.\n    localPath: `/home/node/media_cache/${id}.${ext}`,\n    takenAt: modifiedTime || new Date().toISOString(),\n    camera: null, lat: null, lng: null,\n  };\n\n  if (!media.isVideo) {\n    try {\n      const tags = ExifReader.load(await this.helpers.getBinaryDataBuffer(i, 'data'), { expanded: true });\n      const taken = tags.exif?.DateTimeOriginal?.description;\n      if (taken) {\n        // Without an offset tag this is read in the container's TZ.\n        const date = new Date(taken.replace(/^(\\d{4}):(\\d{2}):(\\d{2}) /, '$1-$2-$3T') + (tags.exif.OffsetTimeOriginal?.description || ''));\n        if (!isNaN(date)) media.takenAt = date.toISOString();\n      }\n      media.camera = tags.exif?.Model?.description || null;\n      if (Number.isFinite(tags.gps?.Latitude) && Number.isFinite(tags.gps?.Longitude)) {\n        media.lat = tags.gps.Latitude;\n        media.lng = tags.gps.Longitude;\n      }\n    } catch (e) {\n      console.log(`No EXIF in ${name}: ${e.message}`); // normal for screenshots\n    }\n  }\n  results.push({ json: media, binary: item.binary, pairedItem: { item: i } });\n}\nreturn results;"
       },
-      "id": "is-video-check",
-      "name": "Is Video?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
-      "position": [
-        900,
-        300
-      ],
-      "notes": "Routes videos and photos down different paths."
-    },
-    {
-      "parameters": {
-        "jsCode": "// ============================================================\n// HEIC/HEIF Conversion Check + EXIF Metadata Extraction\n// ============================================================\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const fileName = item.json.name || item.json.fileName || 'unknown';\n  const mimeType = item.json.mimeType || '';\n  const fileId = item.json.id || item.json.fileId || '';\n  const fileSize = item.json.size || 0;\n\n  const isHeic = /\\.(heic|heif)$/i.test(fileName) || \n                 mimeType.includes('heic') || \n                 mimeType.includes('heif');\n\n  const idempotencyKey = `gdrive_${fileId}`;\n  const ext = fileName.split('.').pop().toLowerCase();\n  const isVideo = ['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(ext) ||\n                  mimeType.startsWith('video/');\n\n  const driveTimestamp = item.json.modifiedTime || item.json.createdTime || new Date().toISOString();\n\n  results.push({\n    json: {\n      ...item.json,\n      _asp: {\n        originalFilename: fileName.replace(/'/g, \"''\"),\n        gdriveFileId: fileId,\n        mimeType: mimeType,\n        fileSize: fileSize,\n        isHeic: isHeic,\n        isVideo: isVideo,\n        needsConversion: isHeic,\n        idempotencyKey: idempotencyKey,\n        driveTimestamp: driveTimestamp,\n        takenAt: null,\n        cameraModel: null,\n        gpsLat: null,\n        gpsLng: null,\n      }\n    },\n    binary: item.binary\n  });\n}\n\nreturn results;"
-      },
-      "id": "photo-metadata",
-      "name": "Extract Photo Metadata",
+      "id": "24d8e13c-7a2e-1981-867f-328817fa9b20",
+      "name": "Extract Metadata",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1120,
-        200
-      ],
-      "notes": "Extracts metadata, checks for HEIC format, generates idempotency key."
-    },
-    {
-      "parameters": {
-        "jsCode": "// ============================================================\n// EXIF Metadata Extraction\n// ============================================================\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  if (item.json._asp.isVideo || !item.binary || !item.binary.data) {\n    results.push(item);\n    continue;\n  }\n\n  try {\n    const ExifReader = require('exifreader');\n    const buffer = await item.binary.data.toBuffer();\n    const tags = ExifReader.load(buffer, { expanded: true });\n\n    const exifGroup = tags.exif || {};\n    const dateTag = exifGroup.DateTimeOriginal || exifGroup.DateTime || exifGroup.CreateDate;\n    if (dateTag && dateTag.description) {\n      const d = dateTag.description.replace(/^(\\d{4}):(\\d{2}):(\\d{2})/, '$1-$2-$3');\n      item.json._asp.takenAt = new Date(d).toISOString();\n    }\n\n    const modelTag = exifGroup.Model;\n    if (modelTag && modelTag.description) {\n      item.json._asp.cameraModel = modelTag.description;\n    }\n\n    const gps = tags.gps || {};\n    if (gps.Latitude !== undefined && gps.Longitude !== undefined) {\n      item.json._asp.gpsLat = gps.Latitude;\n      item.json._asp.gpsLng = gps.Longitude;\n    }\n  } catch (e) {\n    console.log('EXIF extraction failed for ' + item.json._asp.originalFilename + ': ' + e.message);\n  }\n\n  results.push(item);\n}\n\nreturn results;"
-      },
-      "id": "extract-exif",
-      "name": "Extract EXIF Data",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1340,
-        200
-      ],
-      "notes": "Reads EXIF metadata from photo binary."
-    },
-    {
-      "parameters": {
-        "jsCode": "// ============================================================\n// Video Metadata Extractor\n// ============================================================\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const fileName = item.json.name || item.json.fileName || 'unknown';\n  const fileId = item.json.id || item.json.fileId || '';\n  const mimeType = item.json.mimeType || '';\n  const driveTimestamp = item.json.modifiedTime || new Date().toISOString();\n\n  results.push({\n    json: {\n      ...item.json,\n      _asp: {\n        originalFilename: fileName.replace(/'/g, \"''\"),\n        gdriveFileId: fileId,\n        mimeType: mimeType,\n        fileSize: item.json.size || 0,\n        isHeic: false,\n        isVideo: true,\n        needsConversion: false,\n        idempotencyKey: `gdrive_${fileId}`,\n        driveTimestamp: driveTimestamp,\n        takenAt: null,\n        cameraModel: null,\n        gpsLat: null,\n        gpsLng: null,\n      }\n    },\n    binary: item.binary\n  });\n}\n\nreturn results;"
-      },
-      "id": "video-metadata",
-      "name": "Extract Video Metadata",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1120,
-        440
-      ],
-      "notes": "Tags file as video."
+        1100,
+        0
+      ]
     },
     {
       "parameters": {
         "operation": "write",
-        "fileName": "={{ '/home/node/media_cache/' + $json._asp.gdriveFileId + '_' + $json._asp.originalFilename }}",
+        "fileName": "={{ $json.localPath }}",
+        "dataPropertyName": "data",
         "options": {}
       },
-      "id": "save-to-cache",
+      "id": "bdd727b4-5a83-fb55-d6ec-053008864d5a",
       "name": "Save to Media Cache",
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        1560,
-        300
-      ],
-      "notes": "Saves original file to the shared media_cache Docker volume."
+        1320,
+        0
+      ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO media_files (\n  gdrive_file_id,\n  original_filename,\n  mime_type,\n  file_size_bytes,\n  local_path,\n  taken_at,\n  camera_model,\n  gps_latitude,\n  gps_longitude,\n  is_video,\n  idempotency_key,\n  status\n) VALUES (\n  '{{ $json._asp.gdriveFileId }}',\n  '{{ $json._asp.originalFilename }}',\n  '{{ $json._asp.mimeType }}',\n  {{ $json._asp.fileSize || 0 }},\n  '/home/node/media_cache/{{ $json._asp.gdriveFileId }}_{{ $json._asp.originalFilename }}',\n  {{ $json._asp.takenAt ? \"'\" + $json._asp.takenAt + \"'\" : \"'\" + $json._asp.driveTimestamp + \"'\" }},\n  {{ $json._asp.cameraModel ? \"'\" + $json._asp.cameraModel + \"'\" : 'NULL' }},\n  {{ $json._asp.gpsLat || 'NULL' }},\n  {{ $json._asp.gpsLng || 'NULL' }},\n  {{ $json._asp.isVideo }},\n  '{{ $json._asp.idempotencyKey }}',\n  'pending'\n)\nON CONFLICT (gdrive_file_id) DO NOTHING\nRETURNING id;",
-        "options": {}
+        "query": "INSERT INTO media_files (gdrive_file_id, original_filename, mime_type, file_size_bytes, local_path, taken_at,\n                         camera_model, gps_latitude, gps_longitude, is_video, idempotency_key, status)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'gdrive_' || $1, 'pending')\nON CONFLICT DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.name, $json.mimeType, $json.size, $json.localPath, $json.takenAt, $json.camera, $json.lat, $json.lng, $json.isVideo] }}"
+        }
       },
-      "id": "db-insert",
+      "id": "5ac6f2bd-c611-868c-e618-114e39ddd891",
       "name": "Insert to Database",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1780,
-        300
+        1540,
+        0
       ],
       "credentials": {
         "postgres": {
@@ -245,7 +196,7 @@
           "name": "AutoSharePics DB"
         }
       },
-      "notes": "Inserts media record."
+      "alwaysOutputData": true
     },
     {
       "parameters": {
@@ -254,51 +205,14 @@
           "waitForSubWorkflow": false
         }
       },
-      "id": "trigger-process",
+      "id": "e123d39d-8a6a-d0e8-19da-ca0639d5d6cf",
       "name": "Trigger Processing Workflow",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1,
       "position": [
-        2000,
-        300
-      ],
-      "notes": "Fires Workflow 2 (Process) asynchronously."
-    },
-    {
-      "parameters": {
-        "errorMessage": "Ingest workflow failed for file: {{ $json._asp?.originalFilename || 'unknown' }}"
-      },
-      "id": "error-handler",
-      "name": "Error Handler",
-      "type": "n8n-nodes-base.errorTrigger",
-      "typeVersion": 1,
-      "position": [
-        220,
-        640
-      ],
-      "notes": "Catches any error in this workflow."
-    },
-    {
-      "parameters": {
-        "url": "={{ $env.WEBHOOK_URL }}/webhook/error-alert",
-        "method": "POST",
-        "body": {
-          "json": {
-            "workflow": "Ingest",
-            "error": "={{ $json.errorMessage }}",
-            "timestamp": "={{ new Date().toISOString() }}"
-          }
-        }
-      },
-      "id": "send-error-alert",
-      "name": "Send Error Alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4,
-      "position": [
-        440,
-        640
-      ],
-      "notes": "Posts error to a webhook."
+        1760,
+        0
+      ]
     }
   ],
   "connections": {
@@ -350,54 +264,14 @@
       "main": [
         [
           {
-            "node": "Is Video?",
+            "node": "Extract Metadata",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Is Video?": {
-      "main": [
-        [
-          {
-            "node": "Extract Video Metadata",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Extract Photo Metadata",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Extract Photo Metadata": {
-      "main": [
-        [
-          {
-            "node": "Extract EXIF Data",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Extract EXIF Data": {
-      "main": [
-        [
-          {
-            "node": "Save to Media Cache",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Extract Video Metadata": {
+    "Extract Metadata": {
       "main": [
         [
           {
@@ -429,31 +303,12 @@
           }
         ]
       ]
-    },
-    "Error Handler": {
-      "main": [
-        [
-          {
-            "node": "Send Error Alert",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
     }
   },
+  "active": false,
   "settings": {
     "executionOrder": "v1",
     "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner",
-    "errorWorkflow": "error-handler"
-  },
-  "staticData": null,
-  "tags": [
-    {
-      "name": "AutoSharePics"
-    }
-  ],
-  "triggerCount": 1,
-  "id": "1"
+    "callerPolicy": "workflowsFromSameOwner"
+  }
 }

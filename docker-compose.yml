@@ -1,19 +1,11 @@
 # =============================================================================
-# AutoSharePics — Docker Compose (development / single-host)
+# AutoSharePics
 # =============================================================================
-# Hardened from the original audit:
-#   - Evolution API now built from evolution/Dockerfile with the WSL2 patch
-#     baked in (no fragile `sed` command).
-#   - n8n basic-auth wired to N8N_AUTH_USER/PASSWORD from .env.
-#   - All `:?` env-var-required guards on every secret (no silent defaults).
-#   - Healthchecks on every service that has a meaningful one.
-#   - Resource limits via deploy.resources (honored on Docker 23+).
-#   - CompreFace admin/API stay on compreface_net only — no host exposure.
-#   - PostgreSQL no longer publishes to host by default; uncomment for debug.
-#
-# Usage:
 #   docker compose up -d --build
-#   docker compose logs -f evolution-api
+#   docker compose logs -f n8n
+#
+# Settings and passwords come from .env. Only n8n can be reached from other
+# devices; everything else is on this computer only.
 # =============================================================================
 
 volumes:
@@ -21,7 +13,6 @@ volumes:
   app_postgres_data:
   compreface_postgres_data:
   evolution_instances:
-  evolution_store:
   media_cache:
 
 networks:
@@ -47,7 +38,7 @@ services:
     volumes:
       - app_postgres_data:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
-    # Host port closed by default. Uncomment for local DB tooling:
+    # Uncomment to connect a database app from this computer:
     # ports:
     #   - "127.0.0.1:${APP_DB_PORT:-5433}:5432"
     networks:
@@ -69,7 +60,8 @@ services:
   # n8n — workflow engine
   # =========================================================================
   n8n:
-    image: docker.n8n.io/n8nio/n8n:1.74.0
+    build: ./n8n
+    image: autoshare/n8n:1.123.113
     container_name: autoshare-n8n
     restart: unless-stopped
     depends_on:
@@ -86,10 +78,7 @@ services:
       N8N_PORT: 5678
       N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
       WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
-      # Auth: n8n 1.x uses owner-based auth created via UI on first launch.
-      # N8N_BASIC_AUTH_* was removed in n8n v1.0 — do NOT set those vars.
-      # Encryption key for stored credentials. NEVER let n8n auto-generate
-      # this in prod — losing it bricks every credential.
+      # Locks the credentials saved in n8n. Lose it and they have to be entered again.
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in .env (openssl rand -hex 32)}
       # Privacy/disk: prune old executions instead of keeping forever.
       EXECUTIONS_DATA_PRUNE: "true"
@@ -101,15 +90,20 @@ services:
       N8N_USER_FOLDER: /home/node
       GENERIC_TIMEZONE: ${TIMEZONE:-Asia/Kolkata}
       TZ: ${TIMEZONE:-Asia/Kolkata}
-      # Required modules for inline JS in workflow Function nodes
-      NODE_FUNCTION_ALLOW_EXTERNAL: "axios,form-data,heic-convert,fluent-ffmpeg,exifreader"
-      N8N_METRICS: "true"
-      # --- Custom Application Variables ---
+      # Keep photos on disk, not in RAM or in the executions table.
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+      # Run Code nodes in a separate process instead of inside n8n itself.
+      N8N_RUNNERS_ENABLED: "true"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # Installed by n8n/Dockerfile
+      NODE_FUNCTION_ALLOW_EXTERNAL: "exifreader"
+      # Used by the workflows
       WORKFLOW_PROCESS_ID: ${WORKFLOW_PROCESS_ID}
       GDRIVE_FOLDER_ID: ${GDRIVE_FOLDER_ID}
       CF_RECOGNITION_API_KEY: ${CF_RECOGNITION_API_KEY}
-      FACE_CONFIDENCE_THRESHOLD: ${FACE_CONFIDENCE_THRESHOLD:-0.85}
-      GEOFENCE_WEBHOOK_SECRET: ${GEOFENCE_WEBHOOK_SECRET}
+      FACE_CONFIDENCE_THRESHOLD: ${FACE_CONFIDENCE_THRESHOLD:-0.98}
+      FACE_DETECT_LIMIT: ${FACE_DETECT_LIMIT:-10}
+      GEOFENCE_WEBHOOK_SECRET: ${GEOFENCE_WEBHOOK_SECRET:?Set GEOFENCE_WEBHOOK_SECRET in .env}
       WHATSAPP_GROUP_JID: ${WHATSAPP_GROUP_JID}
       WA_MIN_DELAY_MS: ${WA_MIN_DELAY_MS:-4000}
       WA_MAX_DELAY_MS: ${WA_MAX_DELAY_MS:-12000}
@@ -118,12 +112,10 @@ services:
       EVOLUTION_INSTANCE_NAME: ${EVOLUTION_INSTANCE_NAME:-autoshare}
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       MY_WHATSAPP_NUMBER: ${MY_WHATSAPP_NUMBER}
-    # Install external packages that workflow Code nodes require.
-    # The n8n base image doesn't include them; they persist in the n8n_data volume.
-    entrypoint: ["sh", "-c", "cd /home/node && npm install --no-save exifreader heic-convert 2>/dev/null || true; n8n start"]
     volumes:
       - n8n_data:/home/node/.n8n
       - media_cache:/home/node/media_cache
+    # Open to your home network, so the phone can send photos.
     ports:
       - "${N8N_PORT:-5678}:5678"
     networks:
@@ -172,7 +164,7 @@ services:
     restart: unless-stopped
     environment:
       ML_PORT: 3000
-      IMG_LENGTH_LIMIT: ${CF_IMG_LIMIT:-1024}   # was 640 — too low for group photos
+      IMG_LENGTH_LIMIT: ${CF_IMG_LIMIT:-1024}
       UWSGI_PROCESSES: ${CF_UWSGI_PROCESSES:-2}
       UWSGI_THREADS: ${CF_UWSGI_THREADS:-1}
     networks:
@@ -268,21 +260,17 @@ services:
       AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?Set EVOLUTION_API_KEY in .env}
       AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
       LOG_LEVEL: "ERROR,WARN,INFO,LOG"
-      DATABASE_ENABLED: "true"
       DATABASE_PROVIDER: postgresql
       DATABASE_CONNECTION_URI: postgresql://${APP_DB_USER}:${APP_DB_PASSWORD}@app-postgres:5432/${EVOLUTION_DB_NAME:-evolution_api}
       DEL_INSTANCE: "false"
       QRCODE_LIMIT: 6
-      SEND_MESSAGE_TIMEOUT: 3000
       CACHE_REDIS_ENABLED: "false"
-      CACHE_LOCAL_ENABLED: "true"   # required for instance restart on v2.x
+      CACHE_LOCAL_ENABLED: "true"   # or a restart asks for a new QR code
       TZ: ${TIMEZONE:-Asia/Kolkata}
     volumes:
       - evolution_instances:/evolution/instances
-      - evolution_store:/evolution/store
-      - media_cache:/evolution/media_cache:ro
     ports:
-      - "${EVOLUTION_PORT:-8080}:8080"
+      - "127.0.0.1:${EVOLUTION_PORT:-8080}:8080"   # loopback only: this can send WhatsApps as you
     networks:
       - autoshare_net
     depends_on:

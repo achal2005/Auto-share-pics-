@@ -1,0 +1,420 @@
+{
+  "id": "4",
+  "name": "AutoSharePics - 04 Phone Upload",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "phone-upload",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "877388bd-9b1d-59be-6ec9-b54585cca3de",
+      "name": "Phone Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "877388bd-9b1d-59be-6ec9-b54585cca3de"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One photo or video per request, sent as a form file by the iPhone shortcut.\nconst ExifReader = require('exifreader');\nconst TYPES = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', heif: 'image/heif', mov: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v' };\nconst { json: { headers = {} }, binary = {} } = $input.first();\nconst reject = (code, error) => [{ json: { code, error } }];\n\nconst secret = $env.GEOFENCE_WEBHOOK_SECRET;\nif (!secret || headers['x-webhook-secret'] !== secret) return reject(401, 'Missing or wrong x-webhook-secret header');\n\nconst [field] = Object.keys(binary);\nif (!field) return reject(400, 'No photo in the request. Set Request Body to Form and add a File field');\n\nconst file = binary[field];\nconst name = file.fileName || 'photo';\n// Ingest only looks for images and videos, so a file without a proper type would sit in Drive unseen.\nconst mimeType = /^(image|video)\\//.test(file.mimeType) ? file.mimeType : TYPES[name.split('.').pop().toLowerCase()];\nif (!mimeType) return reject(415, `Not a photo or video: ${name}`);\n\n// The shortcut re-sends the whole album every time. Capture time identifies a\n// photo even if iOS re-encodes it; without one, fall back to the size.\nconst buffer = await this.helpers.getBinaryDataBuffer(0, field);\nif (!buffer.length) return reject(400, `Empty file: ${name}`);\nlet taken;\nif (mimeType.startsWith('image/')) {\n  try {\n    const { DateTimeOriginal, SubSecTimeOriginal } = ExifReader.load(buffer);\n    if (DateTimeOriginal) taken = DateTimeOriginal.description + '.' + (SubSecTimeOriginal?.description || '');\n  } catch {} // no EXIF: normal for screenshots\n}\nreturn [{ json: { name, key: `${name}|${taken || buffer.length}` }, binary: { data: { ...file, mimeType } } }];"
+      },
+      "id": "8cd0cd88-3079-e609-def1-93d0746cbb7d",
+      "name": "Check Photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "37ce9cd8-cc0a-ba64-da6e-7cbd48f9df87",
+      "name": "Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: $json.error }) }}",
+        "options": {
+          "responseCode": "={{ $json.code }}"
+        }
+      },
+      "id": "504c0632-2353-b2af-c5fe-44317538a0f4",
+      "name": "Reject",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- No row back means we already have this photo. A claim with no Drive file after\n-- 10 minutes was a crash, so it can be taken again.\nINSERT INTO phone_uploads (key) VALUES ($1)\nON CONFLICT (key) DO UPDATE SET claimed_at = NOW()\n  WHERE phone_uploads.gdrive_file_id IS NULL AND phone_uploads.claimed_at < NOW() - INTERVAL '10 minutes'\nRETURNING key;",
+        "options": {
+          "queryReplacement": "={{ [$json.key] }}"
+        }
+      },
+      "id": "e8ef3132-1656-898b-2b2d-08a74f83e174",
+      "name": "Claim Upload",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.key }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d1409f9c-e840-67f6-1c2b-dff2b2d7fc4c",
+      "name": "New Photo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'already have it' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a016fdb6-12f9-d77f-3302-1daeb46ac883",
+      "name": "Already Have It",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [$('Check Photo').first()];"
+      },
+      "id": "cf925202-0419-0526-f9d7-27390c1a8271",
+      "name": "Get File Back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "inputDataFieldName": "data",
+        "name": "={{ $json.name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.GDRIVE_FOLDER_ID }}"
+        },
+        "options": {}
+      },
+      "id": "63c30a00-2894-1d58-380e-af99f702e68e",
+      "name": "Upload to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_GDRIVE_CRED_ID",
+          "name": "Google Drive"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE phone_uploads SET gdrive_file_id = $2 WHERE key = $1;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Photo').first().json.key, $json.id] }}"
+        }
+      },
+      "id": "bec41c41-b918-821f-f28d-1058db149d7d",
+      "name": "Record Upload",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'saved', name: $('Check Photo').first().json.name }) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "4f536829-ac3b-bd9b-75c5-1a2303ae365c",
+      "name": "Saved",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM phone_uploads WHERE key = $1 AND gdrive_file_id IS NULL;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Photo').first().json.key] }}"
+        }
+      },
+      "id": "9d72af34-2d45-5044-9182-e95a0cc2dc25",
+      "name": "Release Claim",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'Google Drive refused the photo. It will be sent again next time' }) }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "f0dfc6fa-b8a3-0274-872a-1fb7f7a26abd",
+      "name": "Upload Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Phone Upload": {
+      "main": [
+        [
+          {
+            "node": "Check Photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Photo": {
+      "main": [
+        [
+          {
+            "node": "Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Claim Upload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Upload": {
+      "main": [
+        [
+          {
+            "node": "New Photo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Photo?": {
+      "main": [
+        [
+          {
+            "node": "Get File Back",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Already Have It",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get File Back": {
+      "main": [
+        [
+          {
+            "node": "Upload to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Drive": {
+      "main": [
+        [
+          {
+            "node": "Record Upload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Upload": {
+      "main": [
+        [
+          {
+            "node": "Saved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Claim": {
+      "main": [
+        [
+          {
+            "node": "Upload Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "saveDataSuccessExecution": "none"
+  }
+}

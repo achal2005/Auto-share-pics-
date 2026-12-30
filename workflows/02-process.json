@@ -1,17 +1,17 @@
 {
+  "id": "2",
   "name": "AutoSharePics - 02 Process",
   "nodes": [
     {
       "parameters": {},
-      "id": "trigger-from-ingest",
+      "id": "8dad9f2e-341a-f5f0-895e-0970d4438c23",
       "name": "Called by Ingest Workflow",
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1,
       "position": [
-        220,
-        300
-      ],
-      "notes": "Triggered by Workflow 1 after a new file is ingested. Also runs on schedule as a catch-all."
+        0,
+        0
+      ]
     },
     {
       "parameters": {
@@ -24,29 +24,28 @@
           ]
         }
       },
-      "id": "schedule-catchall",
+      "id": "5ca9fa13-ddd0-3369-b480-48dfb82bcaeb",
       "name": "Catch-All Schedule (30 min)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Atomic claim, so overlapping runs never process the same file twice. Also\n-- picks up files left in 'processing' by a crash, and gives up after 3 tries.\nWITH given_up AS (\n  UPDATE media_files SET status = 'failed', last_error = COALESCE(last_error, 'Crashed 3 times while processing'), updated_at = NOW()\n  WHERE status = 'processing' AND process_attempts >= 3 AND updated_at < NOW() - INTERVAL '30 minutes'\n)\nUPDATE media_files\nSET status = 'processing', process_attempts = process_attempts + 1, updated_at = NOW()\nWHERE id IN (\n  SELECT id FROM media_files\n  WHERE process_attempts < 3\n    AND (status = 'pending' OR (status = 'processing' AND updated_at < NOW() - INTERVAL '30 minutes'))\n  ORDER BY ingested_at\n  LIMIT 20\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING id, original_filename, mime_type, local_path, is_video, taken_at;",
+        "options": {}
+      },
+      "id": "4961baa6-3bf3-7c2b-ef36-2b096827b547",
+      "name": "Claim Pending Media",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
         220,
-        500
-      ],
-      "notes": "Safety net: processes any files stuck in 'pending' status every 30 minutes."
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT id, gdrive_file_id, original_filename, mime_type, local_path, is_video, taken_at, process_attempts\nFROM media_files\nWHERE status = 'pending'\n  AND process_attempts < 3\nORDER BY ingested_at ASC\nLIMIT 20;",
-        "options": {}
-      },
-      "id": "load-pending",
-      "name": "Load Pending Media",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [
-        480,
-        380
+        100
       ],
       "credentials": {
         "postgres": {
@@ -54,110 +53,103 @@
           "name": "AutoSharePics DB"
         }
       },
-      "notes": "Fetches up to 20 unprocessed files. Skips files that have failed 3+ times."
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "UPDATE media_files SET status = 'processing', process_attempts = process_attempts + 1, updated_at = NOW() WHERE id = '{{ $json.id }}'::uuid AND status = 'pending' RETURNING *;",
-        "options": {}
-      },
-      "id": "mark-processing",
-      "name": "Mark Processing",
-      "type": "n8n-nodes-base.postgres",
-      "typeVersion": 2.5,
-      "position": [
-        590,
-        380
-      ],
-      "credentials": {
-        "postgres": {
-          "id": "YOUR_POSTGRES_CRED_ID",
-          "name": "AutoSharePics DB"
-        }
-      },
-      "notes": "Immediately marks the file as 'processing' and increments attempt counter. If the pipeline fails after this point, the file won't be retried infinitely — it will hit the 3-attempt limit."
+      "executeOnce": true
     },
     {
       "parameters": {
         "conditions": {
           "options": {
-            "caseSensitive": false
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
           },
           "combinator": "and",
           "conditions": [
             {
-              "leftValue": "={{ $json.is_video }}",
-              "rightValue": true,
+              "id": "c1",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
               "operator": {
-                "type": "boolean",
-                "operation": "equals"
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
               }
             }
           ]
-        }
+        },
+        "options": {}
       },
-      "id": "is-video-branch",
-      "name": "Is Video?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2,
+      "id": "44268ea1-c003-a036-9833-744f0135a7e4",
+      "name": "Anything to Do?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
       "position": [
-        700,
-        380
-      ],
-      "notes": "Videos need keyframe extraction before face recognition."
+        440,
+        100
+      ]
     },
     {
       "parameters": {
-        "command": "=mkdir -p /home/node/media_cache/keyframes && ffmpeg -i \"{{ $json.local_path }}\" -vf \"select=eq(pict_type\\,I)\" -vsync vfr -frames:v 5 \"/home/node/media_cache/keyframes/{{ $json.id }}_%03d.jpg\" 2>&1 && ls /home/node/media_cache/keyframes/{{ $json.id }}_*.jpg 2>/dev/null | wc -l"
+        "batchSize": 1,
+        "options": {}
       },
-      "id": "extract-keyframes",
-      "name": "Extract Video Keyframes",
+      "id": "4565f63b-fac4-2dfd-1c8d-17b177507c89",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=# Photos become one upright JPEG, videos up to FACE_DETECT_LIMIT keyframes.\n# CompreFace ignores EXIF rotation, can't read HEIC and rejects files over 5 MB;\n# this fixes all three. Friends still get the original file.\nsrc='{{ $json.local_path.replace(/'/g, \"'\\\\''\") }}'\nout=/tmp/frames_{{ $json.id }}\nfind /tmp -name 'frames_*' -mmin +60 -delete\ncase \"$src\" in *.[hH][eE][iI][cCfF])\n  NODE_PATH=/usr/local/lib/node_modules node -e 'const fs = require(\"fs\"); require(\"heic-convert\")({ buffer: fs.readFileSync(process.argv[1]), format: \"JPEG\", quality: 0.9 }).then(b => fs.writeFileSync(process.argv[2], Buffer.from(b)))' \"$src\" \"$out.heic.jpg\" || exit 1\n  src=\"$out.heic.jpg\" ;;\nesac\nffmpeg -v error -y -i \"$src\" -vf \"select='eq(pict_type,I)',scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease\" -fps_mode vfr -frames:v {{ $json.is_video ? parseInt($env.FACE_DETECT_LIMIT) || 10 : 1 }} -q:v 3 \"$out\"_%03d.jpg && ls \"$out\"_*.jpg"
+      },
+      "id": "25fbc5b4-8410-336b-c4ee-950f0bebb68c",
+      "name": "Extract Frames",
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
-        920,
-        240
+        880,
+        100
       ],
-      "notes": "Extracts up to 5 I-frames (keyframes) from the video using ffmpeg. These are used for face recognition only — the original video is what gets sent to friends.",
-      "settings": {
-        "executeOnce": false
-      }
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
-        "jsCode": "// ============================================================\n// Prepare Keyframes for Face Recognition\n// ============================================================\n// After ffmpeg extracts keyframes, this node creates an array\n// of items — one per keyframe — so each can be sent to CompreFace.\n// ============================================================\n\nconst item = $input.first();\nconst original = $('Mark Processing').item.json;\nconst mediaId = original.id;\nconst stdout = item.json.stdout || '0';\nconst keyframeCount = parseInt(stdout.trim()) || 0;\n\nif (keyframeCount === 0) {\n  // No keyframes extracted — might be a very short video\n  // Send original file to face recognition anyway\n  return [{\n    json: {\n      ...original,\n      _keyframePath: original.local_path,\n      _keyframeIndex: 0,\n      _totalKeyframes: 1,\n      _isKeyframe: false\n    }\n  }];\n}\n\n// Create one item per keyframe\nconst results = [];\nfor (let i = 1; i <= Math.min(keyframeCount, 5); i++) {\n  const kfPath = `/home/node/media_cache/keyframes/${mediaId}_${String(i).padStart(3, '0')}.jpg`;\n  results.push({\n    json: {\n      ...original,\n      _keyframePath: kfPath,\n      _keyframeIndex: i,\n      _totalKeyframes: keyframeCount,\n      _isKeyframe: true\n    }\n  });\n}\n\nreturn results;"
+        "jsCode": "return $input.first().json.stdout.trim().split('\\n').map(path => ({ json: { path } }));"
       },
-      "id": "prepare-keyframes",
-      "name": "Prepare Keyframe Items",
+      "id": "998fbce1-f05d-f7f8-74a1-b62ae9c0202e",
+      "name": "Prepare Frame Items",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1140,
-        240
-      ],
-      "notes": "Splits keyframes into individual items for batch face recognition."
+        1100,
+        0
+      ]
     },
     {
       "parameters": {
         "operation": "read",
-        "fileSelector": "={{ $json._keyframePath }}",
+        "fileSelector": "={{ $json.path }}",
         "options": {}
       },
-      "id": "read-keyframe-file",
-      "name": "Read Keyframe from Disk",
+      "id": "2342c24e-a24c-8686-5f58-452af159ab3e",
+      "name": "Read Frame from Disk",
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        1360,
-        240
+        1320,
+        0
       ],
-      "notes": "Reads keyframe JPEG into n8n binary data so CompreFace can process it."
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "http://autoshare-compreface-fe:80/api/v1/recognition/recognize",
+        "url": "http://autoshare-compreface-fe:80/api/v1/recognition/recognize?limit=0&det_prob_threshold=0.8&prediction_count=20",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -172,148 +164,84 @@
         "bodyParameters": {
           "parameters": [
             {
-              "name": "file",
               "parameterType": "formBinaryData",
+              "name": "file",
               "inputDataFieldName": "data"
             }
           ]
         },
         "options": {
-          "timeout": 30000,
-          "fullResponse": false
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
         }
       },
-      "id": "compreface-recognize-video",
-      "name": "CompreFace: Recognize (Video Frames)",
+      "id": "3e09ed9c-d415-62c7-cb59-e139a61f35bc",
+      "name": "CompreFace: Recognize",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1580,
-        240
+        1540,
+        0
       ],
-      "notes": "Sends each keyframe binary to CompreFace for face recognition."
-    },
-
-    {
-      "parameters": {
-        "command": "=FILEPATH=\"{{ $json.local_path }}\"\nEXT=$(echo \"$FILEPATH\" | grep -oiE '\\.(heic|heif)$' || true)\nif [ -n \"$EXT\" ]; then\n  OUTPATH=\"${FILEPATH}.converted.jpg\"\n  ffmpeg -y -i \"$FILEPATH\" -q:v 2 \"$OUTPATH\" 2>&1\n  echo \"$OUTPATH\"\nelse\n  echo \"$FILEPATH\"\nfi"
-      },
-      "id": "convert-heic",
-      "name": "Convert HEIC if Needed",
-      "type": "n8n-nodes-base.executeCommand",
-      "typeVersion": 1,
-      "position": [
-        1000,
-        480
-      ],
-      "notes": "iPhone photos are HEIC format which CompreFace cannot read. Converts to JPEG via ffmpeg. Non-HEIC files pass through unchanged. Outputs the path to use for recognition.",
-      "settings": {
-        "executeOnce": false
-      }
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "operation": "read",
-        "fileSelector": "={{ $json.stdout ? $json.stdout.trim() : $('Mark Processing').item.json.local_path }}",
-        "options": {}
+        "jsCode": "// Input: one CompreFace response for a photo, or one per keyframe for a video.\n// Runs inside a one-item loop, so faces can never end up on another photo.\nconst THRESHOLD = parseFloat($env.FACE_CONFIDENCE_THRESHOLD) || 0.98;\n// Two friends scoring this close: don't guess. Scores bunch up near 1 (lookalike\n// friends really got 0.9995 and 0.968), so compare the odds, not the difference.\nconst MIN_ODDS_RATIO = 2.5;\nconst odds = s => s / (1 - s + 1e-9);\nconst NO_FACE_FOUND = 28;   // CompreFace reports \"no face\" as an HTTP 400\n\nconst media = $('Loop Over Items').first().json;\nconst faces = [];\nconst friends = new Set();\n\nfor (const [keyframeIndex, { json }] of $input.all().entries()) {\n  if (json.statusCode === 400 && json.body?.code === NO_FACE_FOUND) continue;\n  if (json.statusCode !== 200) {\n    throw new Error('Recognition failed: ' + (json.body?.message || json.error?.message || json.error || 'HTTP ' + json.statusCode));\n  }\n  for (const { subjects, box } of json.body.result) {\n    // One subject can fill several predictions, one per reference photo.\n    const [top, ...rest] = [...subjects].sort((a, b) => b.similarity - a.similarity);\n    const runnerUp = rest.find(s => s.subject !== top.subject);\n    const matched = top && top.similarity >= THRESHOLD\n      && !(runnerUp && odds(top.similarity) < MIN_ODDS_RATIO * odds(runnerUp.similarity));\n    if (matched) friends.add(top.subject);\n    faces.push({ subject: matched ? top.subject : '_unknown', similarity: top?.similarity ?? 0, box, keyframeIndex });\n  }\n}\n\nreturn [{ json: { mediaId: media.id, takenAt: media.taken_at, faces, friends: [...friends].sort() } }];"
       },
-      "id": "read-converted-photo",
-      "name": "Read Converted Photo",
-      "type": "n8n-nodes-base.readWriteFile",
-      "typeVersion": 1,
-      "position": [
-        1060,
-        560
-      ],
-      "notes": "Reads the converted JPEG (or original file if no conversion was needed) into binary for CompreFace."
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "http://autoshare-compreface-fe:80/api/v1/recognition/recognize",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "x-api-key",
-              "value": "={{ $env.CF_RECOGNITION_API_KEY }}"
-            }
-          ]
-        },
-        "sendBody": true,
-        "contentType": "multipart-form-data",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "file",
-              "parameterType": "formBinaryData",
-              "inputDataFieldName": "data"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 30000
-        }
-      },
-      "id": "compreface-recognize-photo",
-      "name": "CompreFace: Recognize (Photo)",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1140,
-        480
-      ],
-      "notes": "Sends the photo binary to CompreFace for face recognition."
-    },
-    {
-      "parameters": {
-        "jsCode": "// ============================================================\n// Parse Face Recognition Results\n// ============================================================\n// CompreFace returns an array of detected faces, each with:\n//   - box: {x_min, y_min, x_max, y_max, probability}\n//   - subjects: [{subject, similarity}]\n//\n// This node:\n//   1. Filters matches above the confidence threshold\n//   2. Deduplicates friend names (same person in multiple keyframes)\n//   3. Prepares data for database update\n// ============================================================\n\nconst THRESHOLD = parseFloat($env.FACE_CONFIDENCE_THRESHOLD) || 0.85;\n\n// Collect all results (may be from multiple keyframes for videos)\nconst items = $input.all();\nconst allFaces = [];\nconst friendsSet = new Set();\n\nfor (const item of items) {\n  const result = item.json.result || item.json.body?.result || [];\n  \n  for (const face of result) {\n    const subjects = face.subjects || [];\n    const bestMatch = subjects.length > 0 ? subjects[0] : null;\n    \n    if (bestMatch && bestMatch.similarity >= THRESHOLD) {\n      friendsSet.add(bestMatch.subject);\n      allFaces.push({\n        subject: bestMatch.subject,\n        similarity: Math.round(bestMatch.similarity * 1000) / 1000,\n        box: face.box,\n        keyframeIndex: item.json._keyframeIndex || 0\n      });\n    } else if (face.box && face.box.probability > 0.8) {\n      // Face detected but not recognized — log it anyway\n      allFaces.push({\n        subject: '_unknown',\n        similarity: bestMatch ? bestMatch.similarity : 0,\n        box: face.box,\n        keyframeIndex: item.json._keyframeIndex || 0\n      });\n    }\n  }\n}\n\n// Get the original media file info from the parent node using pairedItem\nconst original = $('Mark Processing').item.json;\nconst mediaId = original.id;\nconst friendsList = Array.from(friendsSet).sort().map(f => f.replace(/'/g, \"''\"));\n\nreturn [{ \n  json: {\n    mediaId: mediaId,\n    gdriveFileId: original.gdrive_file_id || original.gdriveFileId,\n    originalFilename: original.original_filename || original.originalFilename,\n    isVideo: original.is_video || original.isVideo || false,\n    takenAt: original.taken_at || original.takenAt,\n    localPath: original.local_path || original.localPath,\n    facesDetected: allFaces.length,\n    facesRecognized: JSON.stringify(allFaces).replace(/'/g, \"''\"),\n    friendsIdentified: friendsList,\n    friendCount: friendsList.length,\n    // For display\n    friendNames: friendsList.join(', ') || 'No friends recognized',\n  }\n}];"
-      },
-      "id": "parse-faces",
+      "id": "9543d119-9265-3392-9bad-4c11df7b45fa",
       "name": "Parse Recognition Results",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1360,
-        480
+        1760,
+        0
       ],
-      "notes": "Filters faces above confidence threshold, deduplicates across keyframes, extracts friend names."
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "-- Race-safe session attach: uses advisory lock to prevent duplicate sessions\n-- when multiple photos arrive simultaneously.\nSELECT attach_to_session(\n  '{{ $json.mediaId }}'::uuid,\n  {{ $json.takenAt ? \"'\" + $json.takenAt + \"'::timestamptz\" : 'NOW()' }},\n  6,\n  ARRAY[{{ $json.friendsIdentified.map(f => \"'\" + f + \"'\").join(',') || '' }}]::text[]\n) AS session_id;",
-        "options": {}
+        "query": "SELECT attach_to_session($1::uuid, COALESCE($2::timestamptz, NOW()), 6, $3::text[]) AS session_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.mediaId, $json.takenAt, $json.friends] }}"
+        }
       },
-      "id": "attach-session",
+      "id": "35904877-f86e-099f-23e9-d0e95a12f1cd",
       "name": "Attach to Session (Race-Safe)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1580,
-        480
+        1980,
+        0
       ],
       "credentials": {
         "postgres": {
           "id": "YOUR_POSTGRES_CRED_ID",
           "name": "AutoSharePics DB"
         }
-      },
-      "notes": "Uses the attach_to_session() SQL function from 002_migrations.sql. Handles concurrent inserts via advisory lock — no duplicate sessions."
+      }
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE media_files SET\n  faces_detected = {{ $('Parse Recognition Results').item.json.facesDetected || 0 }},\n  faces_recognized = '{{ $('Parse Recognition Results').item.json.facesRecognized }}'::jsonb,\n  friends_identified = ARRAY[{{ $('Parse Recognition Results').item.json.friendsIdentified.map(f => \"'\" + f + \"'\").join(',') || '' }}]::text[],\n  status = 'processed',\n  processed_at = NOW(),\n  updated_at = NOW()\nWHERE id = '{{ $('Parse Recognition Results').item.json.mediaId }}'::uuid;",
-        "options": {}
+        "query": "UPDATE media_files\nSET faces_detected = $2, faces_recognized = $3::jsonb, friends_identified = $4::text[],\n    status = 'processed', last_error = NULL, processed_at = NOW(), updated_at = NOW()\nWHERE id = $1::uuid;",
+        "options": {
+          "queryReplacement": "={{ (r => [r.mediaId, r.faces.length, JSON.stringify(r.faces), r.friends])($('Parse Recognition Results').first().json) }}"
+        }
       },
-      "id": "update-media",
+      "id": "2406a93f-f70b-0e70-a448-2e58b83e2956",
       "name": "Update Media Record",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1800,
-        480
+        2200,
+        0
       ],
       "credentials": {
         "postgres": {
@@ -321,7 +249,32 @@
           "name": "AutoSharePics DB"
         }
       },
-      "notes": "Updates the media_files record with face recognition results and 'processed' status. Session was already assigned by attach_to_session()."
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE media_files\nSET status = CASE WHEN process_attempts >= 3 THEN 'failed' ELSE 'pending' END,\n    last_error = left($2, 1000), updated_at = NOW()\nWHERE id = $1::uuid;",
+        "options": {
+          "queryReplacement": "={{ [$('Loop Over Items').first().json.id, String($json.error?.message || $json.error || 'Unknown error')] }}"
+        }
+      },
+      "id": "cee1a327-8464-1dd1-18a2-7b98d2b6f4b9",
+      "name": "Record Failure",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        260
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
     }
   ],
   "connections": {
@@ -329,7 +282,7 @@
       "main": [
         [
           {
-            "node": "Load Pending Media",
+            "node": "Claim Pending Media",
             "type": "main",
             "index": 0
           }
@@ -340,121 +293,88 @@
       "main": [
         [
           {
-            "node": "Load Pending Media",
+            "node": "Claim Pending Media",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Load Pending Media": {
+    "Claim Pending Media": {
       "main": [
         [
           {
-            "node": "Mark Processing",
+            "node": "Anything to Do?",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Mark Processing": {
+    "Anything to Do?": {
       "main": [
         [
           {
-            "node": "Is Video?",
+            "node": "Loop Over Items",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Is Video?": {
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Extract Frames",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Frames": {
       "main": [
         [
           {
-            "node": "Extract Video Keyframes",
+            "node": "Prepare Frame Items",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Convert HEIC if Needed",
+            "node": "Record Failure",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-
-    "Convert HEIC if Needed": {
+    "Prepare Frame Items": {
       "main": [
         [
           {
-            "node": "Read Converted Photo",
+            "node": "Read Frame from Disk",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Read Converted Photo": {
+    "Read Frame from Disk": {
       "main": [
         [
           {
-            "node": "CompreFace: Recognize (Photo)",
+            "node": "CompreFace: Recognize",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Extract Video Keyframes": {
-      "main": [
-        [
-          {
-            "node": "Prepare Keyframe Items",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Prepare Keyframe Items": {
-      "main": [
-        [
-          {
-            "node": "Read Keyframe from Disk",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Read Keyframe from Disk": {
-      "main": [
-        [
-          {
-            "node": "CompreFace: Recognize (Video Frames)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "CompreFace: Recognize (Video Frames)": {
-      "main": [
-        [
-          {
-            "node": "Parse Recognition Results",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "CompreFace: Recognize (Photo)": {
+    "CompreFace: Recognize": {
       "main": [
         [
           {
@@ -473,6 +393,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Record Failure",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -486,18 +413,35 @@
           }
         ]
       ]
+    },
+    "Update Media Record": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Failure": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
+  "active": false,
   "settings": {
     "executionOrder": "v1",
     "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner"
-  },
-  "tags": [
-    {
-      "name": "AutoSharePics"
-    }
-  ],
-  "triggerCount": 2,
-  "id": "2"
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1
+  }
 }

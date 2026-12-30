@@ -1,130 +1,142 @@
-# AutoSharePics - Setup & Operations Guide
+# Setup guide
 
-## Quick Start (5 minutes)
+You need Docker Desktop, Node.js 18 or newer, a Google account and WhatsApp on your phone. Run commands from the project folder. In PowerShell, write `curl.exe` instead of `curl`.
 
-### Prerequisites
-- Docker Desktop for Windows installed and running
-- Google account with Google Drive
-- WhatsApp on your phone
+## 1. Settings
 
-### Step 1: Clone & Configure
 ```bash
-# Copy environment file
 copy .env.example .env
-# Edit .env with your values (see comments in the file)
 notepad .env
 ```
 
-### Step 2: Start the Stack
+Fill in the passwords and your own WhatsApp number. The comments in the file say how to make each one. Four values come later: `CF_RECOGNITION_API_KEY`, `GDRIVE_FOLDER_ID`, `WORKFLOW_PROCESS_ID` and `WHATSAPP_GROUP_JID`.
+
 ```bash
-docker-compose up -d
+node scripts/validate-env.js
 ```
 
-⚠️ First boot takes 3-5 minutes. CompreFace downloads ML models (~1.5GB).
+## 2. Start
 
-### Step 3: Verify Services
-| Service | URL | What to Check |
-|---------|-----|---------------|
-| n8n | http://localhost:5678 | Login with N8N_AUTH_USER/PASSWORD |
-| CompreFace | http://localhost:8000 | Create account on first visit |
-| Evolution API | http://localhost:8080/docs | Swagger docs load |
-| PostgreSQL | localhost:5433 | Connect via pgAdmin/DBeaver |
-
-### Step 4: Connect WhatsApp
 ```bash
-# Create Evolution API instance
-curl -X POST http://localhost:8080/instance/create \
-  -H "apikey: YOUR_EVOLUTION_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"instanceName": "autoshare", "qrcode": true}'
-
-# Get QR code
-curl http://localhost:8080/instance/connect/autoshare \
-  -H "apikey: YOUR_EVOLUTION_API_KEY"
+docker compose up -d --build
 ```
-Scan the QR code with WhatsApp on your phone (Linked Devices → Link a Device).
 
-### Step 5: Set Up CompreFace
-1. Go to http://localhost:8000
-2. Register an account (local only, first time)
-3. Create Application → Name it "AutoSharePics"
-4. Note the **Recognition API Key** → put it in `.env` as `CF_RECOGNITION_API_KEY`
+The first start downloads several GB, so it can take a while. Then check these open:
 
-### Step 6: Upload Friend Faces
+| Service | Address | First visit |
+|---|---|---|
+| n8n | http://localhost:5678 | Create the owner account |
+| CompreFace | http://localhost:8000 | Create an account (it stays on this computer) |
+| Evolution API | http://localhost:8080 | Nothing to do |
+
+## 3. WhatsApp
+
 ```bash
 cd scripts
 npm install
-# Structure your reference photos:
-#   reference_photos/alice/photo1.jpg, photo2.jpg, ...
-#   reference_photos/bob/photo1.jpg, photo2.jpg, ...
-node setup-compreface.js --action=bulk --dir=../reference_photos --api-key=YOUR_KEY
+cd ..
+node scripts/pair-whatsapp.js
 ```
 
-**Best practices for reference photos:**
-- 5-10 photos per friend (minimum 5)
-- Include: front face, slight left/right angles, smiling, serious
-- Good lighting, no sunglasses
-- Different backgrounds help
-- Crop to face if possible (not required)
+Scan the code with your phone: **WhatsApp → Linked devices → Link a device**.
 
-### Step 7: Import n8n Workflows
-1. Open n8n → Workflows → Import from File
-2. Import `workflows/01-ingest.json`
-3. Import `workflows/02-process.json`
-4. Import `workflows/03-deliver.json`
-5. Set up credentials:
-   - **Google Drive OAuth2**: Settings → Credentials → Add → Google Drive
-   - **PostgreSQL**: Host=`app-postgres`, Port=`5432`, DB/User/Pass from .env
-6. Activate all 3 workflows
+**Group:** to send photos to a group, list your groups, copy the `id` of the right one (it ends with `@g.us`) into `WHATSAPP_GROUP_JID` in `.env`:
 
-### Step 8: Configure Google Drive
-1. Create folder `/AutoSharePics/Inbox` in Google Drive
-2. Copy the folder ID from the URL bar
-3. Set `GDRIVE_FOLDER_ID` in .env
-4. Set up Google Photos to auto-backup to this folder
+```bash
+curl "http://localhost:8080/group/fetchAllGroups/autoshare?getParticipants=false" -H "apikey: YOUR_EVOLUTION_API_KEY"
+```
 
-### Step 9: Add Friends to Database
+Leave it empty to message each friend privately instead.
+
+## 4. CompreFace
+
+1. Create an application called **AutoSharePics**.
+2. Add a service of type **Recognition**. Other types won't work.
+3. Copy its API key into `CF_RECOGNITION_API_KEY` in `.env`.
+
+## 5. Workflows and Google Drive
+
+1. In Google Drive, make a folder for new photos. Copy the last part of its address into `GDRIVE_FOLDER_ID` in `.env`.
+2. In n8n, import the four files from `workflows/` (**Workflows → Import from File**).
+3. Add two credentials, and choose them in every Google Drive and Postgres node:
+   - **Google Drive OAuth2**. In Google Cloud Console, publish the OAuth app, or the sign-in ends after 7 days.
+   - **Postgres**: host `app-postgres`, port `5432`, database, user and password from `.env`.
+4. Open **02 Process** and copy the ID from its address into `WORKFLOW_PROCESS_ID` in `.env`.
+5. Run `docker compose up -d` so the new settings are used.
+6. Activate all four workflows.
+
+## 6. Add your friends
+
+Ask each friend first: this uses face recognition, and their photos go to WhatsApp.
+
+A friend needs a face **and** a number, saved under **exactly the same name in small letters**.
+
+**Face.** In CompreFace, open the application, then the Recognition service, then **Manage Collection**, and add a subject with their photos. Or put the photos in a folder and run:
+
+```bash
+node scripts/setup-compreface.js --action=upload --friend=alice --photos=reference_photos/alice
+```
+
+Use 5 or more photos of only that person: front, slightly left and right, in good light, without sunglasses. Friends who look alike need more.
+
+**Number.** Country code first, digits only, no `+`:
+
+```bash
+docker compose exec app-postgres psql -U autoshare -d autosharepics
+```
+
 ```sql
--- Connect to PostgreSQL (port 5433)
 INSERT INTO friends_contacts (subject_name, display_name, phone_number, consent_given, consent_date)
-VALUES
-  ('alice', 'Alice', '919876543210', true, NOW()),
-  ('bob', 'Bob', '919876543211', true, NOW());
+VALUES ('alice', 'Alice', '919876543210', true, NOW());
 ```
 
-### Step 10: Get Group Chat JID
+`send_preference` is optional:
+
+| Value | Meaning |
+|---|---|
+| `both` | The group, or a private message if no group is set (default) |
+| `dm_only` | Private messages. A photo with other friends in it still goes to the group |
+| `group_only` | Never a private message |
+| `none` | Treated as not recognised |
+
+**Check it** with a photo you haven't added:
+
 ```bash
-# List all groups
-curl http://localhost:8080/group/fetchAllGroups/autoshare \
-  -H "apikey: YOUR_EVOLUTION_API_KEY"
-# Find your group → copy the "id" field (format: XXXXXXX@g.us)
-# Set WHATSAPP_GROUP_JID in .env
+node scripts/setup-compreface.js --action=test --photo=photo.jpg
 ```
 
----
+## 7. Photos from the iPhone
 
-## iOS Geofence Shortcut
+The phone sends one album to n8n, which puts the photos in Google Drive.
 
-Create an iPhone Shortcut with:
+1. In Photos, create an album called **AutoShare**.
+2. In Shortcuts, make a new shortcut:
+   - **Find Photos** where *Album* is *AutoShare*
+   - **Repeat with Each**, and inside it **Get Contents of URL**:
+     - URL: `http://YOUR_PC_NAME.local:5678/webhook/phone-upload` (`hostname` prints the name). Don't use the IP address: it changes when the PC moves between cable and Wi-Fi.
+     - Method: **POST**
+     - Header: `x-webhook-secret` with the value of `GEOFENCE_WEBHOOK_SECRET` from `.env`
+     - Request Body: **Form**, one field of type **File**, key `photo`, value *Repeat Item*
+3. Run it once and allow access to photos and the local network.
+4. Add an automation: **Wi-Fi**, your home network, with **Confirm Before Run** off. Don't pick *Any Network*: that would send the secret over other people's Wi-Fi. On iOS 27 the automation is inside the shortcut: tap the search box, then **Automation**. Under ⓘ → **Privacy**, turn on **Allow Running When Locked**.
 
-1. **Automation** → Personal Automation → **Arrive** at location (your home)
-2. Add action: **Get Contents of URL**
-   - URL: `http://YOUR_PC_IP:5678/webhook/geofence-trigger`
-   - Method: POST
-   - Headers: `x-webhook-secret: YOUR_GEOFENCE_SECRET`
-   - Body (JSON): `{"trigger": "geofence", "source": "ios"}`
-3. Turn OFF "Ask Before Running"
+The whole album is sent every time, and photos that already arrived are skipped. The answer is `saved`, `already have it`, or an `error` that says what to fix.
 
-⚠️ Your PC must be reachable from your phone (same WiFi or use Tailscale for remote access).
+⚠️ Everything in the album is shared: a photo with a friend in it goes out with the next send.
 
-**Android Alternative (Tasker):**
-1. Profile → Location → Set your home coordinates (150m radius)
-2. Task → HTTP Request → Same URL/headers as above
+## 8. Send the photos
 
-**Manual Override via WhatsApp:**
-Send any message to yourself or use:
+Recognised photos wait until you start a send. Both addresses need the `x-webhook-secret` header:
+
+| Address | When it sends |
+|---|---|
+| `/webhook/manual-send` | Right away |
+| `/webhook/geofence-trigger` | After 5 minutes, so uploads can finish |
+
 ```bash
-curl -X POST http://localhost:5678/webhook/manual-send \
-  -H "Content-Type: application/json" \
-  -d '{"trigger": "manual"}'
+curl -X POST http://localhost:5678/webhook/manual-send -H "x-webhook-secret: YOUR_SECRET"
 ```
+
+**To send by itself when you get home,** add a second shortcut with **Get Contents of URL**: `http://YOUR_PC_NAME.local:5678/webhook/geofence-trigger`, method POST, the same header. Run it from an **Arrive** automation at your home with **Confirm Before Run** off. Nobody checks the photos first, so do this only once you trust the results.
+
+You get a WhatsApp summary after each send.

@@ -1,31 +1,24 @@
 #!/usr/bin/env node
-// =============================================================================
-// AutoSharePics — CompreFace Setup CLI (audited rewrite)
-// =============================================================================
-// Fixes from the audit:
-//   - glob v9+ API: `glob` is now a named export, options changed.
-//   - Adds 429 / 5xx retry with exponential backoff.
-//   - Lowercases subject names consistently with the DB CHECK constraint.
-//   - HEIC -> JPEG fallback for iPhone references via heic-convert.
-//   - Verifies the friend has at least N usable embeddings before declaring
-//     them "ready" (CompreFace requires multiple distinct faces to disambiguate
-//     in small databases — reduces the false-positive risk that's high when
-//     only 2-5 friends are enrolled).
-// =============================================================================
-
+// Manages the faces CompreFace knows. The key and address come from .env.
+//
+//   node scripts/setup-compreface.js --action=bulk                     every folder in reference_photos/
+//   node scripts/setup-compreface.js --action=upload --friend=alice --photos=./alice
+//   node scripts/setup-compreface.js --action=list
+//   node scripts/setup-compreface.js --action=test --photo=./photo.jpg
+//   node scripts/setup-compreface.js --action=delete --friend=alice
 const axios = require('axios');
 const FormData = require('form-data');
-const fs = require('fs-extra');
+const fs = require('fs');
 const path = require('path');
-const { glob } = require('glob');
-let heicConvert = null; try { heicConvert = require('heic-convert'); } catch {}
+const heicConvert = require('heic-convert');
+const { ROOT, readEnv } = require('./env');
 
+const env = readEnv();
 const CONFIG = {
-  apiUrl: process.env.CF_API_URL || 'http://localhost:8000',
-  apiKey: process.env.CF_RECOGNITION_API_KEY || '',
+  apiUrl: `http://localhost:${env.CF_API_PORT || 8000}`,
+  apiKey: env.CF_RECOGNITION_API_KEY,
   supportedFormats: ['.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.heic', '.heif'],
   detProbThreshold: 0.8,
-  facePlugins: 'landmarks,gender,age',
   maxRetries: 5,
   retryBaseDelayMs: 800,
   minEmbeddingsForReady: 5,
@@ -38,14 +31,15 @@ async function compreRequest(method, endpoint, data = null, isFormData = false, 
   const url = `${CONFIG.apiUrl}/api/v1/recognition${endpoint}`;
   const headers = { 'x-api-key': CONFIG.apiKey };
   if (isFormData && data) Object.assign(headers, data.getHeaders());
+  // A FormData stream can only be read once, so retries need the buffer.
+  const payload = isFormData ? data.getBuffer() : data;
 
   try {
     const response = await axios({
-      method, url, data, headers,
+      method, url, data: payload, headers,
       maxContentLength: Infinity,
       maxBodyLength: Infinity,
       timeout: 60000,
-      validateStatus: (s) => s < 500 && s !== 429,
     });
     return response.data;
   } catch (error) {
@@ -68,12 +62,9 @@ async function compreRequest(method, endpoint, data = null, isFormData = false, 
 
 async function maybeConvertHeic(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  if (ext !== '.heic' && ext !== '.heif') return { stream: fs.createReadStream(filePath), filename: path.basename(filePath) };
-  if (!heicConvert) {
-    throw new Error(`HEIC file ${path.basename(filePath)} requires heic-convert. Install: npm i heic-convert`);
-  }
-  const buf = await heicConvert({ buffer: await fs.readFile(filePath), format: 'JPEG', quality: 0.9 });
-  return { stream: buf, filename: path.basename(filePath, ext) + '.jpg' };
+  if (ext !== '.heic' && ext !== '.heif') return { buffer: await fs.promises.readFile(filePath), filename: path.basename(filePath) };
+  const buf = await heicConvert({ buffer: await fs.promises.readFile(filePath), format: 'JPEG', quality: 0.9 });
+  return { buffer: Buffer.from(buf), filename: path.basename(filePath, ext) + '.jpg' };
 }
 
 async function listSubjects() {
@@ -102,17 +93,14 @@ async function uploadFaces(friendName, photosDir) {
   console.log(`\nUploading reference photos for "${subject}"...`);
   console.log(`Source: ${photosDir}\n`);
 
-  if (!await fs.pathExists(photosDir)) {
+  if (!fs.existsSync(photosDir)) {
     console.error(`Directory not found: ${photosDir}`);
     process.exit(1);
   }
 
-  const patterns = CONFIG.supportedFormats.map((ext) => path.posix.join(photosDir.replace(/\\/g, '/'), `*${ext}`));
-  const imageFiles = [];
-  for (const pattern of patterns) {
-    const matches = await glob(pattern, { nocase: true, windowsPathsNoEscape: true });
-    imageFiles.push(...matches);
-  }
+  const imageFiles = (await fs.promises.readdir(photosDir))
+    .filter((name) => CONFIG.supportedFormats.includes(path.extname(name).toLowerCase()))
+    .map((name) => path.join(photosDir, name));
 
   if (!imageFiles.length) {
     console.error(`No image files found in ${photosDir}`);
@@ -131,9 +119,9 @@ async function uploadFaces(friendName, photosDir) {
     const fileName = path.basename(filePath);
     process.stdout.write(`  [${i + 1}/${imageFiles.length}] ${fileName} ... `);
     try {
-      const { stream, filename } = await maybeConvertHeic(filePath);
+      const { buffer, filename } = await maybeConvertHeic(filePath);
       const form = new FormData();
-      form.append('file', stream, { filename });
+      form.append('file', buffer, { filename });
       const result = await compreRequest(
         'POST',
         `/faces?subject=${encodeURIComponent(subject)}&det_prob_threshold=${CONFIG.detProbThreshold}`,
@@ -161,16 +149,16 @@ async function uploadFaces(friendName, photosDir) {
 
 async function testRecognition(photoPath, threshold) {
   console.log(`\nTesting recognition on ${photoPath} (threshold=${threshold})\n`);
-  if (!await fs.pathExists(photoPath)) {
+  if (!fs.existsSync(photoPath)) {
     console.error(`File not found: ${photoPath}`);
     process.exit(1);
   }
-  const { stream, filename } = await maybeConvertHeic(photoPath);
+  const { buffer, filename } = await maybeConvertHeic(photoPath);
   const form = new FormData();
-  form.append('file', stream, { filename });
+  form.append('file', buffer, { filename });
   const result = await compreRequest(
     'POST',
-    `/recognize?limit=0&det_prob_threshold=${CONFIG.detProbThreshold}&prediction_count=3&face_plugins=${CONFIG.facePlugins}`,
+    `/recognize?limit=0&det_prob_threshold=${CONFIG.detProbThreshold}&prediction_count=3`,
     form, true,
   );
   if (!result.result?.length) {
@@ -206,11 +194,11 @@ async function deleteSubject(friendName) {
 
 async function bulkUpload(baseDir) {
   console.log(`\nBulk uploading from ${baseDir}\n`);
-  if (!await fs.pathExists(baseDir)) {
+  if (!fs.existsSync(baseDir)) {
     console.error(`Directory not found: ${baseDir}`);
     process.exit(1);
   }
-  const entries = await fs.readdir(baseDir, { withFileTypes: true });
+  const entries = await fs.promises.readdir(baseDir, { withFileTypes: true });
   const friendDirs = entries.filter((e) => e.isDirectory());
   if (!friendDirs.length) {
     console.error('No friend subdirectories found.');
@@ -230,15 +218,15 @@ async function main() {
     .option('friend', { alias: 'f', type: 'string' })
     .option('photos', { alias: 'p', type: 'string' })
     .option('photo', { type: 'string' })
-    .option('dir', { alias: 'd', type: 'string', default: './reference_photos' })
-    .option('threshold', { alias: 't', type: 'number', default: 0.85 })
+    .option('dir', { alias: 'd', type: 'string', default: path.join(ROOT, 'reference_photos') })
+    .option('threshold', { alias: 't', type: 'number', default: 0.98 })
     .option('api-key', { type: 'string' })
     .help()
     .argv;
 
   if (args['api-key']) CONFIG.apiKey = args['api-key'];
   if (!CONFIG.apiKey) {
-    console.error('No API key. Set CF_RECOGNITION_API_KEY or pass --api-key=<key>');
+    console.error('CF_RECOGNITION_API_KEY is empty in .env');
     process.exit(1);
   }
 

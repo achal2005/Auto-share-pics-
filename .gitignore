@@ -1,27 +1,30 @@
-# AutoSharePics
+# Secrets
 .env
-*.log
-node_modules/
+.env.local
+.env.*.local
+
+# Private photos
 reference_photos/
 media_cache/
-keyframes/
 *.heic
 *.HEIC
 
-# Docker
-docker-compose.override.yml
-
-# n8n
-.n8n/
-
-# OS
-.DS_Store
-Thumbs.db
-desktop.ini
-
-# Audit deliverables that should NOT be committed
-.env.local
-.env.*.local
+# Backups
 backups/
 *.dump
 *.sql.gz
+
+# Test output (tests/make-samples.py, tests/e2e.js)
+test_photos/
+tests/.run/
+
+# Tools
+node_modules/
+*.log
+docker-compose.override.yml
+.playwright-mcp/
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini

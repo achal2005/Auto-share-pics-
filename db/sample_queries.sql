@@ -44,9 +44,3 @@ GROUP BY month ORDER BY month DESC;
 -- 8. All active friends with their consent status
 SELECT subject_name, display_name, phone_number, consent_given, is_active
 FROM friends_contacts ORDER BY display_name;
-
--- 9. Reset a stuck file for reprocessing
--- UPDATE media_files SET status = 'pending', process_attempts = 0 WHERE id = 'UUID_HERE';
-
--- 10. Purge old delivery logs (keep last 90 days)
--- DELETE FROM delivery_logs WHERE created_at < NOW() - INTERVAL '90 days';

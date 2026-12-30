@@ -1,24 +1,16 @@
 #!/usr/bin/env node
-// =============================================================================
-// AutoSharePics — .env validator
-// =============================================================================
-// Run BEFORE `docker compose up` to fail fast on misconfiguration.
+// Checks .env before you start the app.
 //
-// Usage:
-//   node scripts/validate-env.js [--env=.env]
+//   node scripts/validate-env.js [--env=path/to/.env]
 //
-// Exit codes:
-//   0 = all checks passed
-//   1 = one or more validation errors
-//   2 = .env file missing
-// =============================================================================
+// Exit codes: 0 = fine, 1 = something to fix, 2 = no .env file
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const { ROOT, readEnv } = require('./env');
 
 const argEnv = process.argv.find(a => a.startsWith('--env='));
-const envPath = argEnv ? argEnv.slice(6) : path.resolve(process.cwd(), '.env');
+const envPath = argEnv ? argEnv.slice(6) : path.join(ROOT, '.env');
 
 if (!fs.existsSync(envPath)) {
   console.error(`\nFAIL  .env not found at ${envPath}`);
@@ -26,14 +18,7 @@ if (!fs.existsSync(envPath)) {
   process.exit(2);
 }
 
-const env = {};
-for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-  if (!line || line.startsWith('#')) continue;
-  const eq = line.indexOf('=');
-  if (eq < 0) continue;
-  env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-}
-
+const env = readEnv(envPath);
 const errors = [];
 const warnings = [];
 
@@ -76,17 +61,21 @@ required('N8N_ENCRYPTION_KEY', { minLength: 32 });
 // ---------- CompreFace ----------
 required('CF_DB_USER');
 required('CF_DB_PASSWORD', { minLength: 16 });
-required('CF_RECOGNITION_API_KEY', { minLength: 16 });
 
 // ---------- Evolution / WhatsApp ----------
 required('EVOLUTION_API_KEY', { minLength: 32 });
-const myWa = required('MY_WHATSAPP_NUMBER', {
+required('MY_WHATSAPP_NUMBER', {
   pattern: /^[0-9]{8,20}$/,
   patternDesc: 'digits only, country-code-prefixed, no + sign',
 });
 const groupJid = env.WHATSAPP_GROUP_JID;
-if (groupJid && groupJid !== 'your_group_jid_here' && !/@g\.us$/.test(groupJid)) {
+if (groupJid && !/@g\.us$/.test(groupJid)) {
   errors.push(`WHATSAPP_GROUP_JID: must end with @g.us (got "${groupJid}")`);
+}
+
+// ---------- Only known after the first boot ----------
+for (const key of ['CF_RECOGNITION_API_KEY', 'WORKFLOW_PROCESS_ID', 'GDRIVE_FOLDER_ID']) {
+  if (!env[key]) warnings.push(`${key}: empty. Fine for the first boot, but nothing is delivered until it is set`);
 }
 
 // ---------- Webhook secret ----------
@@ -117,8 +106,8 @@ if (env.WA_MIN_DELAY_MS && env.WA_MAX_DELAY_MS &&
 }
 
 recommend('FACE_CONFIDENCE_THRESHOLD',
-  v => Number(v) >= 0.85,
-  'below 0.85 risks false positives — friends will get strangers\' photos');
+  v => Number(v) >= 0.95,
+  'below 0.95 risks false positives — friends will get strangers\' photos');
 
 recommend('CF_IMG_LIMIT',
   v => Number(v) >= 1024,
