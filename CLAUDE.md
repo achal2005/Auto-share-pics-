@@ -65,11 +65,12 @@ Helper views: `v_ready_to_deliver`, `v_session_summary`.
 ## Working in this repo
 
 - **n8n workflows are the source of truth for business logic.** Don't reimplement routing in scripts; edit the JSON in `workflows/` (export from n8n UI after editing, then commit).
-- **Routing rule:** photos with any friend → group chat as document; a DM each if `WHATSAPP_GROUP_JID` is empty or everyone in the photo is `dm_only`; videos → sent as media.
+- **Routing rule:** photos with any friend → group chat as document; a DM each if `WHATSAPP_GROUP_JID` is empty or everyone in the photo is `dm_only`; videos → sent as media. `FACE_RECOGNITION=false` skips the face checks: everything → group, never a DM.
 - **Session windowing:** new session starts when there's a 6+ hour gap between photo `taken_at` timestamps. Sessions are deterministic — recompute, don't mutate.
 - **Idempotency is non-negotiable.** Always honor `gdrive_file_id` UNIQUE and the `delivery_logs` dedup index. WhatsApp double-sends are user-visible failures.
 - **Process and deliver loop one item at a time.** Don't batch them: batching is what once put one photo's faces on another.
 - **n8n Postgres nodes:** pass values through `queryReplacement` as an array, never inside the SQL. Set `alwaysOutputData` on writes, or a write that matches no rows silently ends the run.
+- **`AUTO_SEND`** decides whether `03-deliver` starts by itself. Its schedule must never run next to another delivery: that would halve the pauses.
 - **Rate limiting matters.** WhatsApp bans are real. Respect `WA_MIN_DELAY_MS`/`WA_MAX_DELAY_MS`/`WA_BATCH_SIZE`/`WA_BATCH_COOLDOWN_MS`. Don't add a "fast path" that skips delays.
 - **Secrets stay in `.env`.** Never commit `.env`, `reference_photos/`, or extracted `media_cache` content.
 - **Schema changes go in `db/init/001_schema.sql`**, written so the file can be re-run (`IF NOT EXISTS`, `OR REPLACE`; a new column needs `ALTER TABLE … ADD COLUMN IF NOT EXISTS`). Existing DBs only get them when the file is re-run by hand: see docs/OPERATIONS.md.

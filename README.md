@@ -21,7 +21,7 @@ flowchart LR
     C -->|every 5 minutes| D[01 · Ingest]
     D --> E[02 · Process]
     E <-->|who is in it?| F[🧠 CompreFace]
-    G[Send webhook] --> H[03 · Deliver]
+    G[Every 5 minutes, or a webhook] --> H[03 · Deliver]
     E -.->|recognised photos wait here| H
     H --> I[💬 WhatsApp]
 ```
@@ -33,9 +33,11 @@ flowchart LR
 | Only friends set to `dm_only` | A private message to each of them |
 | Nobody, or only people who haven't agreed | Nowhere |
 
+**Don't need face recognition?** Set `FACE_RECOGNITION=false`, and every photo in the album goes to the group, whoever is in it. Consent and `send_preference` aren't checked then, because the app doesn't know who is in a photo.
+
 Photos are sent as documents, so WhatsApp doesn't compress them. Videos are sent as normal videos.
 
-**Sending is started by you.** Photos are collected and recognised by themselves, but nothing goes to WhatsApp until you call one of the [send webhooks](docs/SETUP_GUIDE.md#8-send-the-photos).
+**Sending can be automatic.** With `AUTO_SEND=true`, recognised photos go out by themselves once the whole album has arrived and been checked. It is off at first, so you can test: until then nothing goes to WhatsApp unless you [start a send](docs/SETUP_GUIDE.md#8-send-the-photos).
 
 ## ✨ Features
 
@@ -91,6 +93,8 @@ These are in `.env`. Run `docker compose up -d` after a change.
 | Setting | Default | Meaning |
 |:---|:---:|:---|
 | `WHATSAPP_GROUP_JID` | empty | The group that gets the photos |
+| `AUTO_SEND` | `false` | `true` sends by itself, without anyone checking the photos first |
+| `FACE_RECOGNITION` | `true` | `false` sends every photo to the group, without checking faces |
 | `FACE_CONFIDENCE_THRESHOLD` | `0.98` | How sure a match must be. Higher means fewer mistakes and more skipped photos |
 | `FACE_DETECT_LIMIT` | `10` | Frames checked in each video |
 | `WA_MIN_DELAY_MS` / `WA_MAX_DELAY_MS` | `4000` / `12000` | Random pause between messages |

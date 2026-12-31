@@ -34,7 +34,7 @@ flowchart LR
 
 **Trigger:** `POST /webhook/phone-upload` from an iOS Shortcut, one photo or video per request, with the `x-webhook-secret` header.
 
-**Idempotency:** the shortcut re-sends the whole album, and a second copy in Drive would get a new ID and reach friends twice. So each file is claimed in `phone_uploads` first, by name and capture time (or size when there is no EXIF). The claim is released if Drive refuses the file.
+**Idempotency:** the shortcut re-sends the whole album, and a second copy in Drive would get a new ID and reach friends twice. So each file is claimed in `phone_uploads` first, by name and capture time (or size when there is no EXIF). The phone is answered as soon as its photo is claimed, and Drive follows (3 tries), so a long album isn't held up. The claim is released if Drive still refuses, and the next album run sends the photo again.
 
 ### 01-ingest
 
@@ -50,16 +50,18 @@ flowchart LR
 
 **Steps:**
 
-1. Claim up to 20 files in one atomic `UPDATE ... FOR UPDATE SKIP LOCKED`. This also re-claims files stuck in `processing` for 30+ minutes, and gives up after 3 attempts.
+1. Claim up to 200 files in one atomic `UPDATE ... FOR UPDATE SKIP LOCKED`. This also re-claims files stuck in `processing` for 30+ minutes, and gives up after 3 attempts.
 2. Loop **one file at a time**, so faces can never be attributed to a different photo.
 3. Extract frames with ffmpeg into upright JPEGs of at most 1920 px: one for a photo, up to `FACE_DETECT_LIMIT` keyframes for a video. HEIC goes through `heic-convert` first. CompreFace ignores EXIF rotation, can't read HEIC and rejects files over 5 MB.
 4. POST each frame to CompreFace `/recognize` with `det_prob_threshold=0.8`, `prediction_count=20`. "No face found" is an HTTP 400 with code 28 and counts as zero faces.
 5. **Filtering:** drop a match if (a) `top.similarity < FACE_CONFIDENCE_THRESHOLD` *or* (b) the best *different* subject has odds (`s / (1 - s)`) within 2.5× of it (ambiguous).
 6. `attach_to_session(...)` under an advisory lock, then `status='processed'`.
 
+With `FACE_RECOGNITION=false`, step 1 marks every file `processed` and the rest is skipped.
+
 ### 03-deliver
 
-**Trigger:** `POST /webhook/geofence-trigger` (waits 5 minutes for uploads) or `POST /webhook/manual-send`. Both need the `x-webhook-secret` header.
+**Trigger:** `POST /webhook/geofence-trigger` (waits 5 minutes for uploads) or `POST /webhook/manual-send`, both with the `x-webhook-secret` header. With `AUTO_SEND=true` also every 5 minutes, if no photo is still arriving or being checked and no other run is active.
 
 **Steps:**
 
@@ -68,6 +70,7 @@ flowchart LR
 3. **Routing**, in one query. Only active friends with consent count:
    - Any friend → group chat.
    - `WHATSAPP_GROUP_JID` empty, or everyone in the photo is `dm_only` → a DM each (unless `send_preference` is `group_only` or `none`).
+   - `FACE_RECOGNITION=false` → everything to the group, nothing `skipped`, never a DM.
 4. For each send: wait `random(WA_MIN_DELAY_MS, WA_MAX_DELAY_MS)`, or `WA_BATCH_COOLDOWN_MS` after every `WA_BATCH_SIZE` sends; claim it in `delivery_logs`; upload the original file (photos as documents, videos as media); record the result.
 5. A photo becomes `delivered` once every recipient has it. A summary goes to `MY_WHATSAPP_NUMBER`.
 
@@ -115,6 +118,6 @@ flowchart LR
 ## Things explicitly NOT in scope
 
 - Several users. One owner, one group of friends.
-- Real-time delivery. Photos wait until a send is started.
+- Real-time delivery. Photos wait until the album is complete, or until a send is started.
 - Cloud failover. Single-host. Restart container or restore volume.
 - Per-message opt-out. A friend can only opt out as a whole, with `send_preference` or `is_active`.

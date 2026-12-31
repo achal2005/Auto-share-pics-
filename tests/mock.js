@@ -2,7 +2,7 @@
 // (http :8080, as autoshare-evolution). Records every "sent" WhatsApp message.
 const fs = require('fs'), http = require('http'), https = require('https');
 const FILES = JSON.parse(fs.readFileSync('/tests/files.json'));
-let calls = [], state = 'open', faults = [], driveFaults = [], uploads = {};
+let calls = [], state = 'open', faults = [], driveFaults = [], driveDelay = 0, uploads = {};
 
 https.createServer({ key: fs.readFileSync('/certs/key.pem'), cert: fs.readFileSync('/certs/cert.pem') }, (req, res) => {
   const url = new URL(req.url, 'https://x');
@@ -11,9 +11,10 @@ https.createServer({ key: fs.readFileSync('/certs/key.pem'), cert: fs.readFileSy
   // Resumable upload: POST the metadata, PUT the bytes in chunks, then PATCH.
   if (url.pathname.startsWith('/upload/') || req.method === 'PATCH') {
     const chunks = [];
-    return req.on('data', c => chunks.push(c)).on('end', () => {
+    return req.on('data', c => chunks.push(c)).on('end', async () => {
       const body = Buffer.concat(chunks);
       if (req.method === 'POST') {
+        await new Promise(r => setTimeout(r, driveDelay));
         if (driveFaults.length) return json(driveFaults.shift(), { error: { message: 'mock fault' } });
         const id = 'phone-file-' + Object.keys(uploads).length;
         uploads[id] = { ...JSON.parse(body), mimeType: req.headers['x-upload-content-type'], path: '/tmp/' + id };
@@ -52,7 +53,7 @@ http.createServer((req, res) => {
     const body = Buffer.concat(chunks);
     const json = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
     if (req.url === '/calls') return json(200, calls);
-    if (req.url === '/set') { const o = JSON.parse(body); state = o.state ?? state; faults = o.faults ?? faults; driveFaults = o.driveFaults ?? driveFaults; if (o.reset) calls = []; return json(200, {}); }
+    if (req.url === '/set') { const o = JSON.parse(body); state = o.state ?? state; faults = o.faults ?? faults; driveFaults = o.driveFaults ?? driveFaults; driveDelay = o.driveDelay ?? driveDelay; if (o.reset) calls = []; return json(200, {}); }
     if (req.url.startsWith('/instance/connectionState/')) return json(200, { instance: { state } });
     if (req.url.startsWith('/message/sendText/')) { calls.push({ type: 'text', ...JSON.parse(body) }); return json(201, { key: { id: 'T' + calls.length } }); }
     if (req.url.startsWith('/message/sendMedia/')) {

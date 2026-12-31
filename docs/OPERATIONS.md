@@ -31,7 +31,7 @@ Photos they are in stay in Google Drive, in the cache and in WhatsApp chats.
 This uses an unofficial connection, and WhatsApp can ban numbers that behave like a bot.
 
 - Keep the pauses in `.env` as they are.
-- Send at most about 30 photos at a time and twice a day.
+- Small batches are safer: about 30 photos at a time, twice a day. With the default pauses, 100 photos take about 50 minutes and 200 about 1 hour 45 minutes.
 - Avoid sending in the middle of the night.
 
 ## Backups

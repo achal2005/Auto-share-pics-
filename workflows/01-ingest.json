@@ -118,6 +118,19 @@
     },
     {
       "parameters": {
+        "maxItems": 100
+      },
+      "id": "a9397103-21a7-aa68-4c9b-7ca5fb982ab9",
+      "name": "Up to 100 at a Time",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
         "resource": "file",
         "operation": "download",
         "fileId": {
@@ -134,7 +147,7 @@
       "type": "n8n-nodes-base.googleDrive",
       "typeVersion": 3,
       "position": [
-        880,
+        1100,
         0
       ],
       "credentials": {
@@ -154,7 +167,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1320,
         0
       ]
     },
@@ -170,7 +183,7 @@
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        1320,
+        1540,
         0
       ]
     },
@@ -187,7 +200,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
       "position": [
-        1540,
+        1760,
         0
       ],
       "credentials": {
@@ -210,7 +223,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1,
       "position": [
-        1760,
+        1980,
         0
       ]
     }
@@ -250,6 +263,17 @@
       ]
     },
     "Is New File?": {
+      "main": [
+        [
+          {
+            "node": "Up to 100 at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Up to 100 at a Time": {
       "main": [
         [
           {

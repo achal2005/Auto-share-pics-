@@ -15,6 +15,7 @@ services:
     networks: { default: { aliases: [autoshare-evolution, www.googleapis.com] } }
   n8n:
     image: autoshare/n8n:1.123.113
+    mem_limit: 1g # as in the real one
     depends_on: [postgres, mock]
     environment:
       DB_TYPE: postgresdb
@@ -27,6 +28,7 @@ services:
       N8N_RUNNERS_ENABLED: "true"
       N8N_DIAGNOSTICS_ENABLED: "false"
       NODE_FUNCTION_ALLOW_EXTERNAL: exifreader
+      NODE_FUNCTION_ALLOW_BUILTIN: fs/promises
       NODE_EXTRA_CA_CERTS: /certs/cert.pem
       GENERIC_TIMEZONE: Asia/Kolkata
       TZ: Asia/Kolkata
@@ -36,6 +38,8 @@ services:
       FACE_CONFIDENCE_THRESHOLD: "0.98"
       FACE_DETECT_LIMIT: "5"
       GEOFENCE_WEBHOOK_SECRET: test-secret
+      AUTO_SEND: "true"
+      FACE_RECOGNITION: ${TEST_FACES-true}
       WHATSAPP_GROUP_JID: ${TEST_GROUP_JID-120000000000000000@g.us}
       EVOLUTION_INSTANCE_NAME: autoshare
       EVOLUTION_API_KEY: test

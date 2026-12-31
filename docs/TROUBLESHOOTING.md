@@ -117,6 +117,8 @@ Photos in the cache are kept until you clear them. See [Old data](OPERATIONS.md#
 
 ## 11. The iPhone says "The request timed out"
 
+Photos that arrived before the message are safe. Run the shortcut again to send the rest. If it keeps happening:
+
 - Use the PC's name (`http://YOUR_PC_NAME.local:5678/...`), not its IP address.
 - The phone must be on the same Wi-Fi, and the PC awake with Docker running.
-- Windows must treat your Wi-Fi as a **Private** network, or its firewall blocks the phone.
+- Windows Firewall must allow **Docker Desktop Backend** for your network's type (Public or Private). Changing the type can block the phone.

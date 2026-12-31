@@ -36,8 +36,10 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "-- Atomic claim, so overlapping runs never process the same file twice. Also\n-- picks up files left in 'processing' by a crash, and gives up after 3 tries.\nWITH given_up AS (\n  UPDATE media_files SET status = 'failed', last_error = COALESCE(last_error, 'Crashed 3 times while processing'), updated_at = NOW()\n  WHERE status = 'processing' AND process_attempts >= 3 AND updated_at < NOW() - INTERVAL '30 minutes'\n)\nUPDATE media_files\nSET status = 'processing', process_attempts = process_attempts + 1, updated_at = NOW()\nWHERE id IN (\n  SELECT id FROM media_files\n  WHERE process_attempts < 3\n    AND (status = 'pending' OR (status = 'processing' AND updated_at < NOW() - INTERVAL '30 minutes'))\n  ORDER BY ingested_at\n  LIMIT 20\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING id, original_filename, mime_type, local_path, is_video, taken_at;",
-        "options": {}
+        "query": "-- Atomic claim, so overlapping runs never process the same file twice. Also\n-- picks up files left in 'processing' by a crash, and gives up after 3 tries.\nWITH given_up AS (\n  UPDATE media_files SET status = 'failed', last_error = COALESCE(last_error, 'Crashed 3 times while processing'), updated_at = NOW()\n  WHERE status = 'processing' AND process_attempts >= 3 AND updated_at < NOW() - INTERVAL '30 minutes'\n), no_faces AS (\n  -- FACE_RECOGNITION=false: nothing to check, so everything is ready to send.\n  UPDATE media_files SET status = 'processed', processed_at = NOW(), updated_at = NOW()\n  WHERE NOT $1::boolean AND status IN ('pending', 'processing')\n)\nUPDATE media_files\nSET status = 'processing', process_attempts = process_attempts + 1, updated_at = NOW()\nWHERE id IN (\n  SELECT id FROM media_files\n  WHERE $1::boolean AND process_attempts < 3\n    AND (status = 'pending' OR (status = 'processing' AND updated_at < NOW() - INTERVAL '30 minutes'))\n  ORDER BY ingested_at\n  LIMIT 200\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING id, original_filename, mime_type, local_path, is_video, taken_at;",
+        "options": {
+          "queryReplacement": "={{ [$env.FACE_RECOGNITION !== 'false'] }}"
+        }
       },
       "id": "4961baa6-3bf3-7c2b-ef36-2b096827b547",
       "name": "Claim Pending Media",

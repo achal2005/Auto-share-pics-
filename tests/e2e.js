@@ -59,7 +59,7 @@ function prepare() {
   ]));
   // Same workflows, plus a webhook that stands in for each schedule, and no 5-minute wait.
   const flows = ['01-ingest', '02-process', '03-deliver', '04-phone-upload'].map(f => JSON.parse(fs.readFileSync(path.join(ROOT, 'workflows', f + '.json'), 'utf8')));
-  for (const [wf, schedule, hook] of [[flows[0], 'Every 5 Minutes', 'test-ingest'], [flows[1], 'Catch-All Schedule (30 min)', 'test-process']]) {
+  for (const [wf, schedule, hook] of [[flows[0], 'Every 5 Minutes', 'test-ingest'], [flows[1], 'Catch-All Schedule (30 min)', 'test-process'], [flows[2], 'Every 5 Minutes', 'test-autosend']]) {
     const node = wf.nodes.find(n => n.name === schedule);
     Object.assign(node, { type: 'n8n-nodes-base.webhook', typeVersion: 2, webhookId: hook, parameters: { httpMethod: 'POST', path: hook, responseMode: 'onReceived', options: {} } });
   }
@@ -183,7 +183,9 @@ async function main() {
   // The documented way to resend: cancel the log rows, set the media back to processed.
   sql(`UPDATE delivery_logs SET status='cancelled'; UPDATE media_files SET status='processed' WHERE status='delivered'`);
   mock('/set', { reset: true });
-  await post('manual-send', SECRET); await sleep(1500); await idle();
+  // Started by the schedule this time, twice: the second must leave the first alone.
+  await post('test-autosend'); await sleep(2000); await post('test-autosend'); await sleep(1500); await idle();
+  check('automatic sending: every photo once, one run at a time', () => { const names = sent().map(c => c.fileName); assert(names.length >= 5); assert.strictEqual(new Set(names).size, names.length); assert.strictEqual(calls().filter(c => c.type === 'text').length, 1); });
   const times = sent().map(c => c.at), gaps = times.slice(1).map((t, i) => t - times[i]);
   check('sends are spaced out, with a cooldown after each batch of 3', () => assert(gaps.length >= 4 && gaps.every(g => g >= 300) && gaps[2] >= 3000, gaps.join()));
 
@@ -192,8 +194,17 @@ async function main() {
   dc('exec', '-T', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'tester', '-d', 'autoshare_test', '-qf', '/docker-entrypoint-initdb.d/001_schema.sql');
   check('running the schema again changes no data', () => { assert.strictEqual(media()['group.jpg'].status, 'processed'); assert.strictEqual(sql('SELECT count(*) FROM friends_contacts'), '2'); });
   const { nodes } = JSON.parse(fs.readFileSync(path.join(ROOT, 'workflows/03-deliver.json'), 'utf8'));
-  const [skip, load] = ['Mark Skipped', 'Load Deliveries'].map(name => nodes.find(n => n.name === name).parameters.query);
-  const route = (setup, group = 'G@g.us') => sql(`BEGIN; UPDATE media_files SET status='processed' WHERE original_filename='group.jpg'; UPDATE media_files SET status='failed' WHERE original_filename<>'group.jpg'; DELETE FROM delivery_logs; ${setup}; ${skip.replaceAll('$1', `'${group}'`)} SELECT string_agg(recipient_type||':'||recipient_name, ',' ORDER BY recipient_name) FROM (${load.replaceAll('$1', `'${group}'`).replace(/;\s*$/, '')}) q; ROLLBACK`).split('\n').filter(l => /:|^$/.test(l) && !/^(BEGIN|UPDATE|DELETE|ROLLBACK)/.test(l)).join('');
+  const [skip, load, ready] = ['Mark Skipped', 'Load Deliveries', 'Ready to Send?'].map(name => nodes.find(n => n.name === name).parameters.query);
+  const route = (setup, group = 'G@g.us', faces = 'true') => sql(`BEGIN; UPDATE media_files SET status='processed' WHERE original_filename='group.jpg'; UPDATE media_files SET status='failed' WHERE original_filename<>'group.jpg'; DELETE FROM delivery_logs; ${setup}; ${skip.replaceAll('$1', `'${group}'`).replaceAll('$2', faces)} SELECT string_agg(recipient_type||':'||recipient_name, ',' ORDER BY recipient_name) FROM (${load.replaceAll('$1', `'${group}'`).replaceAll('$2', faces).replace(/;\s*$/, '')}) q; ROLLBACK`).split('\n').filter(l => /:|^$/.test(l) && !/^(BEGIN|UPDATE|DELETE|ROLLBACK)/.test(l)).join('');
+  const waits = (setup, on = 'true') => sql(`BEGIN; DELETE FROM phone_uploads; UPDATE media_files SET status='processed' WHERE original_filename='group.jpg'; UPDATE media_files SET updated_at = NOW() - INTERVAL '1 hour'; ${setup}; ${ready.replaceAll('$1', `'${on}'`).replaceAll('$2', "'none'").replaceAll('$3', "'0'").replaceAll('$4', 'true')} ROLLBACK`).split('\n').includes('f');
+  check('automatic sending waits for the whole album', () => {
+    assert.strictEqual(waits('SELECT 1'), false);
+    assert.strictEqual(waits('SELECT 1', 'false'), true, 'switched off');
+    assert.strictEqual(waits(`INSERT INTO phone_uploads (key) VALUES ('just now')`), true, 'still uploading');
+    assert.strictEqual(waits(`INSERT INTO phone_uploads (key, gdrive_file_id, claimed_at) VALUES ('x', 'not-ingested', NOW() - INTERVAL '5 minutes')`), true, 'not picked up yet');
+    assert.strictEqual(waits(`UPDATE media_files SET status='pending', updated_at=NOW() WHERE original_filename='clip.mp4'`), true, 'faces not checked yet');
+    assert.strictEqual(waits(`UPDATE media_files SET status='delivered'`), true, 'nothing to send');
+  });
   check('no group configured: a DM each', () => assert.strictEqual(route('SELECT', ''), 'dm:Alice,dm:Bob'));
   const only = who => `UPDATE media_files SET friends_identified='{${who}}' WHERE original_filename='group.jpg'`;
   check('one friend or two: the group, once', () => { assert.strictEqual(route('SELECT'), 'group:Squad Group'); assert.strictEqual(route(only('alice')), 'group:Squad Group'); });
@@ -222,22 +233,54 @@ async function main() {
   };
   const refused = [await phone('a.jpg', 'alice_solo.jpg', { headers: {} }), await phone('a.jpg', 'alice_solo.jpg', { headers: { 'x-webhook-secret': 'wrong' } }), await phone(), await phone('empty.jpg'), await phone('notes.txt', 'corrupt.jpg')];
   check('refuses a missing or wrong secret, no or empty file, and other file types', () => { assert.deepStrictEqual(refused, [401, 401, 400, 400, 415]); assert.strictEqual(uploads().length, 0); });
-  const first = await phone('IMG_7001.HEIC', 'alice_iphone.heic');
+  // The phone gets its answer before Drive has the photo.
+  const inDrive = n => until(n + ' photos in Drive', () => uploads().length >= n, 30);
+  const first = await phone('IMG_7001.HEIC', 'alice_iphone.heic'); await inDrive(1);
   check('photo lands in the inbox folder, unchanged and with the right type', () => { assert.strictEqual(first, 201); const [{ type, ...u }] = uploads(); assert.deepStrictEqual(u, { name: 'IMG_7001.HEIC', parents: ['test-folder'], mimeType: 'image/heic', sha: sha('alice_iphone.heic') }); });
   const again = await phone('IMG_7001.HEIC', 'alice_iphone.heic');
   check('sending it again changes nothing', () => { assert.strictEqual(again, 200); assert.strictEqual(uploads().length, 1); });
-  const sameName = await phone('IMG_7001.HEIC', 'group_alice_bob.jpg', { type: 'image/jpeg' });
+  const sameName = await phone('IMG_7001.HEIC', 'group_alice_bob.jpg', { type: 'image/jpeg' }); await inDrive(2);
   check('a different photo with the same name is kept (5 MB, sent in pieces)', () => { assert.strictEqual(sameName, 201); assert.strictEqual(uploads()[1].sha, sha('group_alice_bob.jpg')); });
   mock('/set', { driveFaults: [500] });
-  const retry = [await phone('IMG_7002.MP4', 'alice_video.mp4'), await phone('IMG_7002.MP4', 'alice_video.mp4')];
-  check('if Drive fails, the next attempt goes through', () => { assert.deepStrictEqual(retry, [502, 201]); assert.strictEqual(uploads()[2].mimeType, 'video/mp4'); });
-  const race = await Promise.all([phone('IMG_7003.JPG', 'bob_sideways.jpg'), phone('IMG_7003.JPG', 'bob_sideways.jpg')]);
-  check('the same photo twice at once is saved once', () => { assert.deepStrictEqual(race.sort(), [200, 201]); assert.strictEqual(uploads().length, 4); });
+  const hiccup = await phone('IMG_7002.MP4', 'alice_video.mp4'); await inDrive(3);
+  check('if Drive fails once, it is tried again without the phone', () => { assert.strictEqual(hiccup, 201); assert.strictEqual(uploads()[2].mimeType, 'video/mp4'); });
+  mock('/set', { driveFaults: [500, 500, 500] });
+  const lost = await phone('IMG_7004.JPG', 'alice_solo.jpg');
+  await until('failed photo forgotten', () => sql(`SELECT count(*) FROM phone_uploads WHERE key LIKE 'IMG_7004%'`) === '0', 30);
+  const resent = await phone('IMG_7004.JPG', 'alice_solo.jpg'); await inDrive(4);
+  check('if Drive keeps failing, the next album run sends it again', () => { assert.deepStrictEqual([lost, resent], [201, 201]); assert.strictEqual(uploads()[3].name, 'IMG_7004.JPG'); });
+  const race = await Promise.all([phone('IMG_7003.JPG', 'bob_sideways.jpg'), phone('IMG_7003.JPG', 'bob_sideways.jpg')]); await inDrive(5);
+  check('the same photo twice at once is saved once', () => { assert.deepStrictEqual(race.sort(), [200, 201]); assert.strictEqual(uploads().length, 5); });
   await sleep(1500);
   check('no copies are left on disk', () => assert.strictEqual(dc('exec', '-T', 'n8n', 'sh', '-c', 'find /home/node/.n8n/binaryData/workflows/4 -type f 2>/dev/null | wc -l').trim(), '0'));
-  await post('test-ingest'); await until('phone photos ingested', () => sql(`SELECT count(*) FROM media_files WHERE gdrive_file_id LIKE 'phone-%'`) === '4'); await idle();
+  await post('test-ingest'); await until('phone photos ingested', () => sql(`SELECT count(*) FROM media_files WHERE gdrive_file_id LIKE 'phone-%'`) === '5'); await idle();
   await post('test-process'); await sleep(1500); await idle();
   check('the phone photo is recognised like any other', () => assert.deepStrictEqual(rows(`SELECT friends_identified f, status FROM media_files WHERE gdrive_file_id='phone-file-0'`), [{ f: ['alice'], status: 'processed' }]));
+
+  // A big album while Drive is slow: every photo is answered without waiting for it.
+  mock('/set', { reset: true, driveDelay: 3000 });
+  const slowest = { ms: 0 }, answers = [];
+  for (let i = 0; i < 100; i++) { const t = Date.now(); answers.push(await phone(`IMG_${8000 + i}.JPG`, 'group_alice_bob.jpg', { type: 'image/jpeg' })); slowest.ms = Math.max(slowest.ms, Date.now() - t); }
+  await until('album in Drive', () => uploads().length >= 100, 60); await idle();
+  check(`100 photos of 5 MB in a row all arrive (slowest answer ${slowest.ms} ms)`, () => { assert(answers.every(a => a === 201), answers.join()); assert.strictEqual(new Set(uploads().map(u => u.name)).size, 100); assert.strictEqual(uploads().length, 100); assert(slowest.ms < 3000); });
+
+  console.log('\nFace recognition switched off');
+  process.env.TEST_FACES = 'false';
+  dc('up', '-d', 'n8n');
+  await until('webhooks', async () => (await post('manual-send')).status === 401, 90);
+  sql('TRUNCATE media_files, phone_uploads CASCADE');
+  mock('/set', { reset: true, driveDelay: 0 });
+  await post('test-ingest'); await until('files ingested', () => Object.keys(media()).length >= Object.keys(CASES).length); await idle();
+  check('nothing is checked for faces, everything is ready to send', () => { for (const f of Object.values(media())) assert.deepStrictEqual([f.status, f.process_attempts, f.friends_identified || []], ['processed', 0, []]); });
+  // Keep the sample files only; the phone photos above would take minutes to send.
+  sql(`DELETE FROM media_files WHERE gdrive_file_id LIKE 'phone-%'`);
+  await post('test-autosend'); await sleep(1500); await idle();
+  check('every photo goes to the group once, whoever is in it', () => {
+    assert.deepStrictEqual(sent().map(c => c.fileName).sort(), Object.keys(CASES).sort());
+    assert(sent().every(c => c.number === '120000000000000000@g.us' && !c.caption), JSON.stringify(sent().map(c => [c.number, c.caption])));
+  });
+  await post('test-autosend'); await sleep(1500); await idle();
+  check('and never again', () => assert.strictEqual(sent().length, Object.keys(CASES).length));
 }
 
 main().catch(e => { failures++; console.error('\n' + (e.stderr || e.stack)); try { console.error(dc('logs', '--tail', '25', 'n8n')); } catch {} })

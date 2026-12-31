@@ -38,6 +38,83 @@
     },
     {
       "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "e54ae4b6-dc17-b878-c6b5-ca4dd48ada64",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Automatic sending. Waits for the whole album to arrive and be checked, and\n-- never starts next to another run: two at once would halve the safe pauses.\nSELECT $1::boolean\n  AND EXISTS (SELECT 1 FROM media_files WHERE status = 'processed' AND (cardinality(friends_identified) > 0 OR NOT $4::boolean))\n  AND NOT EXISTS (SELECT 1 FROM media_files WHERE status IN ('pending', 'processing') AND updated_at > NOW() - INTERVAL '15 minutes')\n  AND NOT EXISTS (SELECT 1 FROM phone_uploads u\n                  WHERE u.claimed_at > NOW() - INTERVAL '2 minutes'\n                     OR (u.claimed_at > NOW() - INTERVAL '15 minutes'\n                         AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.gdrive_file_id = u.gdrive_file_id)))\n  AND NOT EXISTS (SELECT 1 FROM execution_entity\n                  WHERE \"workflowId\" = $2 AND id::text <> $3 AND status IN ('new', 'running', 'waiting')) AS ready;",
+        "options": {
+          "queryReplacement": "={{ [$env.AUTO_SEND === 'true', $workflow.id, $execution.id, $env.FACE_RECOGNITION !== 'false'] }}"
+        }
+      },
+      "id": "de3ebf62-aa2b-44e9-2257-9bce12383232",
+      "name": "Ready to Send?",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1100,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CRED_ID",
+          "name": "AutoSharePics DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "363b2c9e-7c9b-e7fc-80ca-ccdbcccc28ad",
+      "name": "Ready",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        420
+      ]
+    },
+    {
+      "parameters": {
         "jsCode": "// Both webhooks can send WhatsApps, so both need the secret.\nconst { headers = {}, body = {} } = $input.first().json;\nconst secret = $env.GEOFENCE_WEBHOOK_SECRET;\nconst authorized = Boolean(secret) && (headers['x-webhook-secret'] || body.secret) === secret;\nreturn [{ json: { authorized, manual: $('Manual Send Trigger').isExecuted } }];"
       },
       "id": "93cea40b-a75f-d26d-b0e3-34981e2f81e4",
@@ -165,9 +242,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "-- Nobody recognised, or the only friend in it can't be sent to.\nUPDATE media_files m SET status = 'skipped', updated_at = NOW()\nWHERE m.status = 'processed'\n  AND (cardinality(m.friends_identified) = 0\n       OR (cardinality(m.friends_identified) = 1 AND EXISTS (\n             SELECT 1 FROM friends_contacts f\n             WHERE f.subject_name = m.friends_identified[1]\n               AND (f.send_preference = 'none' OR (f.send_preference = 'group_only' AND $1::text = '')))));",
+        "query": "-- Nobody recognised, or the only friend in it can't be sent to.\nUPDATE media_files m SET status = 'skipped', updated_at = NOW()\nWHERE m.status = 'processed' AND $2::boolean\n  AND (cardinality(m.friends_identified) = 0\n       OR (cardinality(m.friends_identified) = 1 AND EXISTS (\n             SELECT 1 FROM friends_contacts f\n             WHERE f.subject_name = m.friends_identified[1]\n               AND (f.send_preference = 'none' OR (f.send_preference = 'group_only' AND $1::text = '')))));",
         "options": {
-          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || ''] }}"
+          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || '', $env.FACE_RECOGNITION !== 'false'] }}"
         }
       },
       "id": "5da94b83-de4d-9369-ae40-b41d8f871dd5",
@@ -189,9 +266,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT m.id AS media_id, m.session_id, m.original_filename, m.local_path, m.mime_type, m.is_video, e.names, r.*\nFROM media_files m\n-- Only friends who are active and consented count. A photo of nobody else is never sent.\nCROSS JOIN LATERAL (\n  SELECT count(*) AS n, string_agg(f.subject_name, ' & ' ORDER BY f.subject_name) AS names,\n    bool_and(f.send_preference = 'dm_only') AS private\n  FROM friends_contacts f\n  WHERE f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference <> 'none'\n) e\n-- Everything goes to the group. A DM each if there is no group, or if everyone in the photo asked for DMs only.\nCROSS JOIN LATERAL (\n  SELECT 'group' AS recipient_type, $1::text AS recipient_jid, 'Squad Group' AS recipient_name, 1::bigint AS recipient_count\n  WHERE e.n >= 1 AND NOT e.private AND $1::text <> ''\n  UNION ALL\n  SELECT 'dm', f.whatsapp_jid, f.display_name, count(*) OVER ()\n  FROM friends_contacts f\n  WHERE (e.private OR $1::text = '')\n    AND f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference IN ('both', 'dm_only')\n) r\nWHERE m.status = 'processed'\n  AND NOT EXISTS (SELECT 1 FROM delivery_logs d\n                  WHERE d.media_file_id = m.id AND d.recipient_jid = r.recipient_jid AND d.status IN ('sent', 'delivered', 'read'))\nORDER BY m.taken_at, m.id;",
+        "query": "SELECT m.id AS media_id, m.session_id, m.original_filename, m.local_path, m.mime_type, m.is_video, e.names, r.*\nFROM media_files m\n-- Only friends who are active and consented count. A photo of nobody else is never\n-- sent, unless face recognition ($2) is off: then everything goes to the group.\nCROSS JOIN LATERAL (\n  SELECT count(*) AS n, string_agg(f.subject_name, ' & ' ORDER BY f.subject_name) AS names,\n    bool_and(f.send_preference = 'dm_only') AS private\n  FROM friends_contacts f\n  WHERE f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference <> 'none'\n) e\n-- Everything goes to the group. A DM each if there is no group, or if everyone in the photo asked for DMs only.\nCROSS JOIN LATERAL (\n  SELECT 'group' AS recipient_type, $1::text AS recipient_jid, 'Squad Group' AS recipient_name, 1::bigint AS recipient_count\n  WHERE $1::text <> '' AND (NOT $2::boolean OR (e.n >= 1 AND NOT e.private))\n  UNION ALL\n  SELECT 'dm', f.whatsapp_jid, f.display_name, count(*) OVER ()\n  FROM friends_contacts f\n  WHERE $2::boolean AND (e.private OR $1::text = '')\n    AND f.subject_name = ANY(m.friends_identified)\n    AND f.is_active AND f.consent_given AND f.deleted_at IS NULL AND f.send_preference IN ('both', 'dm_only')\n) r\nWHERE m.status = 'processed'\n  AND NOT EXISTS (SELECT 1 FROM delivery_logs d\n                  WHERE d.media_file_id = m.id AND d.recipient_jid = r.recipient_jid AND d.status IN ('sent', 'delivered', 'read'))\nORDER BY m.taken_at, m.id;",
         "options": {
-          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || ''] }}"
+          "queryReplacement": "={{ [$env.WHATSAPP_GROUP_JID || '', $env.FACE_RECOGNITION !== 'false'] }}"
         }
       },
       "id": "201d64f0-be4b-a1c7-da8c-5fae373a715f",
@@ -352,7 +429,7 @@
             },
             {
               "name": "caption",
-              "value": "={{ (d => d.recipient_type === 'group' && !d.is_video ? 'PIC ' + d.names : '')($('Loop Over Items').first().json) }}"
+              "value": "={{ (d => d.recipient_type === 'group' && !d.is_video && d.names ? 'PIC ' + d.names : '')($('Loop Over Items').first().json) }}"
             }
           ]
         },
@@ -460,6 +537,39 @@
     }
   ],
   "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Ready to Send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready to Send?": {
+      "main": [
+        [
+          {
+            "node": "Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready": {
+      "main": [
+        [
+          {
+            "node": "Check WhatsApp Connection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Geofence Webhook": {
       "main": [
         [

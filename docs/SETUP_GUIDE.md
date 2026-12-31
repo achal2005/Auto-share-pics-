@@ -117,26 +117,27 @@ The phone sends one album to n8n, which puts the photos in Google Drive.
      - Method: **POST**
      - Header: `x-webhook-secret` with the value of `GEOFENCE_WEBHOOK_SECRET` from `.env`
      - Request Body: **Form**, one field of type **File**, key `photo`, value *Repeat Item*
-3. Run it once and allow access to photos and the local network.
-4. Add an automation: **Wi-Fi**, your home network, with **Confirm Before Run** off. Don't pick *Any Network*: that would send the secret over other people's Wi-Fi. On iOS 27 the automation is inside the shortcut: tap the search box, then **Automation**. Under ⓘ → **Privacy**, turn on **Allow Running When Locked**.
+3. In **Settings → Apps → Shortcuts → Advanced**, turn on **Allow Sharing Large Amounts of Data**, or iOS stops an album of about 20 photos or more.
+4. Run it once and allow access to photos and the local network.
+5. Add an automation: **Wi-Fi**, your home network, with **Confirm Before Run** off. Don't pick *Any Network*: that would send the secret over other people's Wi-Fi. On iOS 27 the automation is inside the shortcut: tap the search box, then **Automation**. Under ⓘ → **Privacy**, turn on **Allow Running When Locked**.
 
-The whole album is sent every time, and photos that already arrived are skipped. The answer is `saved`, `already have it`, or an `error` that says what to fix.
+The whole album is sent every time, and photos that already arrived are skipped. If a run stops halfway, just run it again: it carries on where it stopped. Take photos out of the album once they have been shared, so runs stay short. The answer is `saved`, `already have it`, or an `error` that says what to fix.
 
-⚠️ Everything in the album is shared: a photo with a friend in it goes out with the next send.
+⚠️ Everything in the album is shared: a photo with a friend in it goes out with the next send. With `FACE_RECOGNITION=false`, every photo does.
 
 ## 8. Send the photos
 
-Recognised photos wait until you start a send. Both addresses need the `x-webhook-secret` header:
+**By itself:** set `AUTO_SEND=true` in `.env` and run `docker compose up -d`. Every 5 minutes the app checks for new photos, and sends once the album has stopped arriving and every face is checked. Nobody checks the photos first, so test it by hand before you turn this on.
+
+**By hand:** with `AUTO_SEND=false`, recognised photos wait until you start a send. Both addresses need the `x-webhook-secret` header:
 
 | Address | When it sends |
 |---|---|
 | `/webhook/manual-send` | Right away |
-| `/webhook/geofence-trigger` | After 5 minutes, so uploads can finish |
+| `/webhook/geofence-trigger` | After 5 minutes, so uploads can finish. Made for an **Arrive** automation on the phone |
 
 ```bash
 curl -X POST http://localhost:5678/webhook/manual-send -H "x-webhook-secret: YOUR_SECRET"
 ```
-
-**To send by itself when you get home,** add a second shortcut with **Get Contents of URL**: `http://YOUR_PC_NAME.local:5678/webhook/geofence-trigger`, method POST, the same header. Run it from an **Arrive** automation at your home with **Confirm Before Run** off. Nobody checks the photos first, so do this only once you trust the results.
 
 You get a WhatsApp summary after each send.
